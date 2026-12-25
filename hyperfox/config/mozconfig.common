@@ -1,0 +1,15 @@
+# Shared by every Hyperfox build. Privacy-relevant switches live here;
+# hyperfox/docs/privacy-telemetry.md explains each one.
+#
+# Windows builds must also pass --disable-default-browser-agent (the option
+# only exists there).
+
+ac_add_options --enable-application=browser
+
+ac_add_options --disable-crashreporter
+ac_add_options --without-crashreporter-url
+export MOZ_TELEMETRY_REPORTING=
+
+# Upstream's updater points at Mozilla's update server, which would offer
+# Firefox builds. Re-enable only together with a Hyperfox update channel.
+ac_add_options --disable-updater
