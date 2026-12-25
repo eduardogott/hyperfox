@@ -1,5 +1,5 @@
 [workspace]
-members = ["native-host", "plugins/demo", "sdk/rust"]
+members = ["native-host", "plugins/demo", "plugins/http-client", "sdk/rust"]
 resolver = "2"
 
 [workspace.package]

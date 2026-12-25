@@ -1,0 +1,30 @@
+manifest_version = 1
+
+[plugin]
+id = "org.hyperfox.http-client"
+name = "HTTP Client"
+version = "0.1.0"
+description = "Sends HTTP requests and shows the responses."
+authors = ["Hyperfox contributors"]
+license = "MPL-2.0"
+
+[api]
+min = 1
+max = 1
+
+[executable]
+linux-x86_64 = "hyperfox-http-client"
+linux-aarch64 = "hyperfox-http-client"
+macos-aarch64 = "hyperfox-http-client"
+macos-x86_64 = "hyperfox-http-client"
+windows-x86_64 = "hyperfox-http-client.exe"
+
+[[handlers]]
+match = "https://hoppscotch.io/*"
+
+[permissions]
+required = ["network"]
+optional = ["clipboard"]
+
+[behavior]
+multiple_instances = false

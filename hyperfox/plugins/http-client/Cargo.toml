@@ -1,0 +1,18 @@
+[package]
+name = "hyperfox-http-client"
+description = "Native client for trying out HTTP APIs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+hyperfox-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+ureq = { version = "3", default-features = false, features = ["gzip", "platform-verifier", "rustls"] }
+
+[dev-dependencies]
+tempfile = "3"
