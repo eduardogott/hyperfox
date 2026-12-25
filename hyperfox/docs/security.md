@@ -30,6 +30,9 @@ What doesn't:
   change the approvals in the profile, or the browser itself.
 - A plugin can bring the browser to the front by calling `openInBrowser`.
 - Plugin packages aren't signed.
+- The HTTP client stores the requests a user saves unencrypted, including credentials
+  in them, in a file only that user can read. It should use the OS keychain.
+- Packages have no automatic updates, so security fixes need a new build.
 
 `about:hyperfox` runs in the parent process with system privileges, like
 `about:preferences`. It only writes plugin-supplied text through Fluent and

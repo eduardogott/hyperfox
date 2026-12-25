@@ -83,6 +83,9 @@ seconds. The same build ran again without `00-hyperfox.js`.
 off, and a 25 second run confirmed it; the request had come after 3 seconds.
 ² Uploading is disabled by the build, not by the preferences.
 
+The packaged release build, idle for 100 seconds with a fresh profile, contacted only
+hosts marked "yes" in the Hyperfox column.
+
 What this doesn't show: requests that only follow a successful response, daily or
 weekly timers, anything triggered by browsing, and other platforms. Repeat it with
 working network access, over a day, before making any public claim.

@@ -16,4 +16,4 @@ browser.jar:
   content/branding/icon48.png                    (/browser/branding/unofficial/default48.png)
   content/branding/icon64.png                    (/browser/branding/unofficial/default64.png)
   content/branding/icon128.png                   (/browser/branding/unofficial/default128.png)
-  content/branding/aboutDialog.css               (/browser/branding/unofficial/content/aboutDialog.css)
+  content/branding/aboutDialog.css
