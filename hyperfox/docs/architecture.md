@@ -1,0 +1,235 @@
+# Architecture
+
+Labels: **[V]** verified in this source tree (Firefox 164.0a1) or by running it,
+**[P]** proposed design, **[U]** assumption nobody has tested yet. Sections 1–5
+describe code that exists unless they say otherwise.
+
+Related documents: [plugin manifest](plugin-manifest.md), [protocol](protocol.md),
+[security](security.md), [privacy and telemetry](privacy-telemetry.md),
+[upstream, licensing and trademarks](upstream.md), [building](building.md).
+
+## 1. Overview
+
+```mermaid
+flowchart LR
+  subgraph FP["Firefox parent process"]
+    HTTP["Necko<br/>http-on-modify-request"] --> R["NativePlugins.sys.mjs<br/>router"]
+    R --> A["about:hyperfox<br/>page in the tab"]
+    R <--> C["NativeHost.sys.mjs"]
+  end
+  C <-->|"stdin / stdout<br/>framed JSON"| H["hyperfox-host<br/>(Rust)"]
+  H <-->|"stdin / stdout<br/>framed JSON"| P1["Plugin process"]
+  H <--> P2["Plugin process"]
+  P1 --> W["Native window"]
+```
+
+There are three kinds of process and two pipes. Firefox never loads plugin code,
+and plugins never talk to Firefox directly, so a plugin crash can't take the
+browser down. Nothing listens on a socket, so other local processes have nothing
+to connect to.
+
+A routed navigation:
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant N as Necko
+  participant R as Router
+  participant T as about:hyperfox
+  participant H as Host
+  participant P as Plugin
+  U->>N: open https://example.org/x
+  N->>R: http-on-modify-request
+  R->>N: cancel
+  R->>T: load in the same tab
+  opt first use
+    T->>U: allow this plugin?
+  end
+  T->>H: activate(plugin, url)
+  H->>P: spawn + initialize, or openUrl
+  P->>H: ready
+  H->>T: activated
+  Note over T: "Open original website" stays available
+  alt plugin fails to start
+    H->>T: activateFailed
+    T->>N: load the website
+  end
+```
+
+## 2. Relevant Firefox subsystems
+
+All **[V]**.
+
+| Subsystem | Where | Relevance |
+| --- | --- | --- |
+| Document loads | `netwerk/ipc/DocumentLoadListener.cpp` | Top-level loads run in the parent process, so the parent sees every navigation without help from content processes |
+| Request observers | `netwerk/protocol/http/nsHttpChannel.cpp`, `nsIHttpProtocolHandler.idl` | `http-on-modify-request` fires in `ContinuePrepareToConnect`, before the cache, the connection and the service worker check in `Connect` |
+| Precedents | `ASWebAuthSessionService.sys.mjs`, enterprise policies' `WebsiteFilter.sys.mjs`, `WebRequest.sys.mjs` | Existing chrome code inspects and cancels top-level loads through these observers |
+| Child processes | `toolkit/modules/subprocess/` | Launches executables with piped stdio from parent-process JS on every desktop platform. Native messaging is built on it |
+| Startup hooks | Category manager, `BrowserUtils.callModulesFromCategory` | Any manifest can register for `browser-idle-startup` and similar, so no upstream JS has to call us |
+| `about:` pages | `nsIAboutModule`, `components.conf` | Can be implemented in JS from any directory. `AboutRedirector.cpp` needs no change |
+| URL patterns | `MatchPattern.webidl` | The matcher WebExtensions use. It ignores ports, which the router checks itself |
+| Public suffixes | `Services.eTLD` | Rejects patterns such as `*.co.uk` |
+| Default prefs | `modules/libpref/Preferences.cpp` | Files load in *reverse* alphabetical order, hence the name `00-hyperfox.js` |
+| Sandboxing | `security/sandbox/`, `ipc/glue/Utility*`, `geckoprocesstypes` | Built around processes that run Firefox's own binaries; see section 6 |
+| Build | `mach`, `moz.build`, `moz.configure` | One `DIRS` entry pulls in our directory |
+
+## 3. URL routing
+
+### Where to intercept
+
+| Option | Verdict |
+| --- | --- |
+| **`http-on-modify-request` in the parent** | **Chosen.** No upstream change; sees typed addresses, links, session history and external links; runs before service workers answer |
+| `nsIContentPolicy` | Runs in several processes and must decide synchronously; the principal and gesture information we need is easier to get from the channel |
+| Overriding tab or URL bar load functions | Misses navigations started by content |
+| Hook in `DocumentLoadListener::Open` | Cleanest in principle, and Android already has one there (`OnLoadRequest`), but it means patching Necko |
+| WebExtension `webRequest` | Works, but is an extension with extra indirection |
+
+Known gaps: a DNS lookup or speculative connection to the site can still happen
+before the observer runs **[V, source]**. A navigation served from a speculation
+rules prefetch may not open a new channel, in which case the website loads **[U]**.
+
+### When a navigation is routed
+
+All of these must hold; otherwise Firefox carries on normally.
+
+- The plugin is installed, compatible and enabled.
+- The scheme is `https`, the port is the default, there are no credentials in the
+  URL, and one of the plugin's patterns matches.
+- It is a top-level `GET` document load in a normal tab. The check uses the
+  content policy type because `isDocument` is also true for prefetches **[V]**.
+- No HTTP redirect led there and the tab has no `window.opener`. This keeps OAuth
+  and other sign-in flows on the web.
+- The tab isn't private or in a container: a plugin can't keep those identities apart.
+- The user hasn't chosen the website for this plugin in this tab.
+
+The plugin starts on its own only if the user approved it for its current
+patterns *and* caused the navigation (typed, clicked, or opened from another
+application). Otherwise the page waits for a click.
+
+### Getting back to the website
+
+"Open original website" loads the address with the original triggering principal,
+so a cross-site link keeps cross-site semantics (`SameSite` cookies, for example).
+After a session restore that principal is gone and a null principal is used.
+The choice holds for that plugin in that tab until the tab closes.
+`about:hyperfox` without parameters disables plugins permanently.
+
+If two plugins match, the first by identifier wins. That is a placeholder.
+
+## 4. Native host
+
+`hyperfox-host` is started once, when the browser becomes idle after startup, and
+exits when the browser closes its stdin. It
+
+- scans the plugin directories and validates each manifest;
+- starts plugins on demand, with a filtered environment, and reuses the running
+  process unless the manifest asks for several instances;
+- fails an activation when the plugin exits or doesn't report `ready` in 10 s;
+- treats a malformed message as fatal for that plugin only;
+- asks plugins to stop at shutdown and kills them after 2 s.
+
+It uses threads and blocking I/O, with no async runtime: it handles a few
+messages per user action. The browser restarts it up to three times if it dies.
+
+### Why this IPC
+
+| Option | Assessment |
+| --- | --- |
+| **stdio, 4-byte length + JSON** | **Chosen.** `Subprocess` supports it today, any language can implement it, and access is limited to parent and child |
+| Native messaging | The same framing, but tied to an extension identity and to manifests in per-user system directories. We reuse the idea and `Subprocess`, not the API |
+| Local sockets or named pipes | Need authentication against other local processes; no benefit yet |
+| Gecko IPDL / Mojo ports | Peers must be built with Gecko, which rules out independent plugins |
+| Host as a library inside Firefox | Loses crash isolation and usefulness outside the browser |
+
+JSON is fine for control messages. Pixels and audio must not go through it; see
+section 6.
+
+## 5. Repository layout
+
+```
+hyperfox/            everything project-owned
+  Cargo.toml         separate Cargo workspace with its own lock file
+  config/ docs/ integration/ native-host/ plugins/ scripts/ sdk/
+browser/, toolkit/…  upstream, with the patches listed in upstream.md
+```
+
+The separate workspace is deliberate. Joining the root one would put us in
+upstream's `Cargo.lock`, vendored crates and supply-chain audits, and make every
+upstream merge conflict-prone. The price is that `mach` doesn't build the host;
+`scripts/install-native.sh` does. Moving a plugin to its own repository only
+requires publishing the SDK crate.
+
+## 6. Showing a plugin inside a tab
+
+Not implemented. Firefox has nothing ready-made: NPAPI and its windowed plugins
+are gone, and `WindowType` has no plugin kind any more **[V]**.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A. Shared surface**: the plugin renders off-screen; Firefox composites the buffer in the tab | Works the same on X11, Wayland, Windows and macOS; clipping, scrolling, tab switching and screenshots just work; fits sandboxing | Input, IME, cursor, accessibility and frame timing need a protocol. Needs a small native component |
+| **B. Native child window** placed over the tab | Plugin keeps its normal toolkit; quick on X11 and Windows | Always on top of browser UI, focus problems, breaks when tabs move. A Wayland client can't embed another client's surface |
+| **C. UI description** rendered by Firefox | Small, accessible, easy to sandbox | Not a native renderer; every plugin must use our widget set |
+| **D. Keep separate windows** | Done | Not in a tab |
+
+**[P]** Go for A, in steps:
+
+1. Shared memory frames drawn into a canvas in `about:hyperfox`, with mouse and
+   keyboard forwarded. This proves the protocol, not the performance.
+2. GPU buffers. The compositor already accepts DMA-BUF, IOSurface and D3D11
+   surfaces between its own processes (`SurfaceDescriptorDMABuf` and siblings in
+   `LayersSurfaces.ipdlh`) **[V]**. Whether a buffer from a foreign process can be
+   imported without touching Gecko beyond one new component is **[U]**, and is the
+   main technical risk of the project.
+3. IME, accessibility and drag and drop.
+
+The page in the tab is already the place where the surface would go, so routing,
+approval and bypass stay as they are. C remains attractive for simple plugins and
+could sit on top of the same protocol.
+
+## 7. Roadmap
+
+| Phase | Contents | Done when |
+| --- | --- | --- |
+| **0. Prototype** | This code | The checks in section 8 pass |
+| **1. Daily use on Linux** | Own branding, packaging of host and plugins, update story, installing a plugin from a file, routing before the host is ready, choosing between plugins | You can use it as your main browser |
+| **2. First real plugin** | A local-first notes or HTTP client plugin, with memory and startup benchmarks against the website | Measurements justify the approach |
+| **3. Sandboxing** | Enforced permissions, per platform | A plugin without a permission can't use the resource |
+| **4. In-tab rendering** | Section 6, step 1 and then 2 | The phase 2 plugin runs in a tab |
+| **5. Other platforms** | Windows, then macOS, including signing | Tests run on each |
+
+Phase 2 comes before the sandbox and embedding so that a real plugin shapes
+them. Until phase 3, only install plugins you trust.
+
+## 8. The prototype
+
+Smallest set of changes: two upstream files edited (three lines), one directory added.
+
+| Requirement | Covered by |
+| --- | --- |
+| Firefox starts normally; other URLs unaffected | `browser_plugin_routing.js` |
+| Rust host launches and communicates | `native-host/tests/host.rs`, `browser_plugin_routing.js` |
+| Plugin discovered through a manifest and registers a URL | Same |
+| Test URL (`https://example.org/*`) starts or activates it | Same |
+| Plugin shows a native interface | `plugins/demo`, checked by hand |
+| Bypass to the original website | `browser_plugin_routing.js` |
+| Failure falls back to the website | `browser_plugin_failure.js` |
+| Telemetry and crash uploads off | `browser_privacy_defaults.js`, [privacy-telemetry.md](privacy-telemetry.md) |
+
+## 9. Limitations and open questions
+
+- **Startup window.** Addresses opened before the host has answered go to the
+  website. Caching the plugin list in the profile would fix it.
+- **Address bar.** It shows `about:hyperfox?…` instead of the original address.
+- **Tab and plugin lifetime.** Closing the tab leaves the plugin window open.
+  What should happen when several tabs use one instance?
+- **History.** Routed visits aren't recorded.
+- **Identity.** Should plugins ever serve containers or private windows?
+- **Site data.** Can a plugin use the user's web session for its site? Handing out
+  cookies would undermine the permission model; signing in separately is safer.
+- **Which services** offer an API and terms that allow a third-party native client?
+  WhatsApp has no public client API; Spotify's requires Premium and restricts
+  playback clients. Check current terms before starting on either **[U]**.
+- **Idle cost.** Should the host exit when nothing is running?
+- **Release channel.** ESR or regular releases? See [upstream.md](upstream.md).
