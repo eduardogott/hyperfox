@@ -12,7 +12,7 @@ stdout; stderr is free for logging.
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
-| → plugin | `{"type":"initialize","protocolVersion":1,"pluginId":…,"instanceId":1,"dataDir":…,"url":…}` | Always first. `dataDir` exists and is the plugin's own |
+| → plugin | `{"type":"initialize","protocolVersion":1,"pluginId":…,"instanceId":1,"dataDir":…,"url":…}` | Always first. `dataDir` exists and is the plugin's own; on Linux it's the only place a plugin can write to |
 | → plugin | `{"type":"openUrl","url":…}` | Show another address. Bring the window forward |
 | → plugin | `{"type":"shutdown"}` | Save and exit within 2 s. End of input means the same |
 | → host | `{"type":"ready"}` | The interface is up. Required within 10 s |
@@ -26,7 +26,7 @@ A minimal plugin in Python is `integration/test/browser/plugin.py`. For Rust, us
 | Direction | Message |
 | --- | --- |
 | → host | `{"type":"hello","protocolVersion":1}` |
-| → browser | `{"type":"hello","protocolVersion":1,"hostVersion":…,"plugins":[{"id","name","version","description","matches"}],"rejected":[{"directory","reason"}]}` |
+| → browser | `{"type":"hello","protocolVersion":1,"hostVersion":…,"sandbox":"none"\|"partial"\|"full","plugins":[{"id","name","version","description","matches","permissions"}],"rejected":[{"directory","reason"}]}` |
 | → host | `{"type":"activate","requestId":1,"pluginId":…,"url":…}` |
 | → browser | `{"type":"activated","requestId":1,"instanceId":1}` |
 | → browser | `{"type":"activateFailed","requestId":1,"message":…}` |

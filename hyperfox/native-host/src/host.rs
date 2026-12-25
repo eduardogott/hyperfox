@@ -7,24 +7,26 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use hyperfox_plugin_sdk::protocol::{
     read_message, write_message, BrowserToHost, HostToBrowser, HostToPlugin, Initialize,
-    PluginToHost, RejectedPlugin, PROTOCOL_VERSION,
+    Permission, PluginToHost, RejectedPlugin, Sandbox, PROTOCOL_VERSION,
 };
 use url::Url;
 
 use crate::manifest::{Plugin, MANIFEST_NAME};
+use crate::sandbox::{self, Policy};
 
 const EXIT_GRACE: Duration = Duration::from_millis(250);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const PLUGIN_QUEUE_LEN: usize = 32;
 
-/// Everything else in the browser's environment is withheld from plugins.
+/// Everything else in the browser's environment is withheld from plugins. The
+/// sandbox withholds more.
 const FORWARDED_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "DISPLAY",
@@ -72,6 +74,7 @@ struct Starting {
 
 pub struct Host {
     config: Config,
+    sandbox: Sandbox,
     plugins: BTreeMap<String, Plugin>,
     rejected: Vec<RejectedPlugin>,
     instances: BTreeMap<u64, Instance>,
@@ -86,6 +89,7 @@ impl Host {
         let (plugins, rejected) = discover(&config.plugin_dirs);
         Self {
             config,
+            sandbox: sandbox::detect(),
             plugins,
             rejected,
             instances: BTreeMap::new(),
@@ -166,6 +170,7 @@ impl Host {
                 self.send(HostToBrowser::Hello {
                     protocol_version: PROTOCOL_VERSION,
                     host_version: env!("CARGO_PKG_VERSION").into(),
+                    sandbox: self.sandbox,
                     plugins: self.plugins.values().map(|p| p.info.clone()).collect(),
                     rejected: self.rejected.clone(),
                 })
@@ -237,13 +242,19 @@ impl Host {
         let data_dir = self.config.data_dir.join(plugin_id);
         std::fs::create_dir_all(&data_dir)?;
 
-        let mut child = Command::new(&plugin.executable)
-            .current_dir(&plugin.directory)
-            .env_clear()
-            .envs(std::env::vars_os().filter(|(name, _)| is_forwarded_env(&name.to_string_lossy())))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut child = sandbox::command(&Policy {
+            sandbox: self.sandbox,
+            executable: &plugin.executable,
+            directory: &plugin.directory,
+            data_dir: &data_dir,
+            network: plugin.info.permissions.contains(&Permission::Network),
+        })?
+        .current_dir(&plugin.directory)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| is_forwarded_env(&name.to_string_lossy())))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
 
         let id = self.next_instance_id;
         self.next_instance_id += 1;

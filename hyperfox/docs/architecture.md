@@ -198,12 +198,12 @@ could sit on top of the same protocol.
 | **0. Prototype** | This code | The checks in section 8 pass |
 | **1. Daily use on Linux** | ~~Name, packaging of host and plugins~~ (done). Icon, release or ESR base, updates, installing a plugin from a file, routing before the host is ready, choosing between plugins | You can use it as your main browser |
 | **2. First real plugin** | ~~HTTP client, with a memory benchmark against the website~~ (first version done). Environments, authentication helpers, import from Hoppscotch | Measurements justify the approach |
-| **3. Sandboxing** | Enforced permissions, per platform | A plugin without a permission can't use the resource |
+| **3. Sandboxing** | ~~Linux: files, network, processes~~ (done). Windows, macOS, brokered permissions | A plugin without a permission can't use the resource |
 | **4. In-tab rendering** | Section 6, step 1 and then 2 | The phase 2 plugin runs in a tab |
 | **5. Other platforms** | Windows, then macOS, including signing | Tests run on each |
 
 Phase 2 comes before the sandbox and embedding so that a real plugin shapes
-them. Until phase 3, only install plugins you trust.
+them. Where [security.md](security.md) says that plugins aren't fully isolated, only install those you trust.
 
 ## 8. The prototype
 

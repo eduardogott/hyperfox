@@ -13,7 +13,7 @@ const url = params.get("url");
 
 const $ = id => document.getElementById(id);
 
-function renderTarget({ plugin, approved }) {
+function renderTarget({ plugin, approved, sandbox }) {
   let state = "ready";
   if (!approved) {
     state = "approve";
@@ -30,6 +30,19 @@ function renderTarget({ plugin, approved }) {
     name: plugin.name,
     sites: plugin.matches.join(", "),
   });
+  $("target-sandbox").hidden = approved;
+  document.l10n.setAttributes(
+    $("target-sandbox"),
+    `hyperfox-sandbox-${sandbox}`,
+    { name: plugin.name }
+  );
+  $("target-network").hidden = approved || sandbox === "none";
+  document.l10n.setAttributes(
+    $("target-network"),
+    plugin.permissions.includes("network")
+      ? "hyperfox-network-allowed"
+      : "hyperfox-network-blocked"
+  );
   document.l10n.setAttributes(
     $("open-plugin"),
     state === "running" ? "hyperfox-show-window" : "hyperfox-open-plugin",

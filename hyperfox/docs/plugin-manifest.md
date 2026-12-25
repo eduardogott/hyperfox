@@ -49,7 +49,7 @@ multiple_instances = false
 | `plugin.version` | Semantic version |
 | `executable` | Relative, without `..`; must resolve, symlinks included, to a file inside the directory. OS and architecture names are Rust's (`linux`, `macos`, `windows`; `x86_64`, `aarch64`) |
 | `handlers.match` | A WebExtension match pattern limited to `https`, a lowercase domain optionally prefixed with `*.`, and no port. At most 32. Public suffixes such as `*.co.uk` are rejected |
-| `permissions` | `audio`, `camera`, `clipboard`, `filesystem`, `microphone`, `network`, `notifications`. **Checked for spelling but not enforced**; see [security.md](security.md) |
+| `permissions` | `audio`, `camera`, `clipboard`, `filesystem`, `microphone`, `network`, `notifications`. Only `network` and `clipboard` can be granted so far: a plugin that requires another isn't loaded, and an optional one is ignored. Without `network` there is no network access. `clipboard` is only informative. See [security.md](security.md) |
 
 A plugin that breaks a rule isn't loaded, and `about:hyperfox` shows why.
 

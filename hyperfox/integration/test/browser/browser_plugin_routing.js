@@ -36,6 +36,36 @@ add_task(async function test_asks_before_first_use() {
   });
 });
 
+add_task(async function test_asks_again_when_more_is_at_stake() {
+  let approval = JSON.parse(
+    Services.prefs.getStringPref("hyperfox.plugins.approved")
+  )[PLUGIN_ID];
+  Assert.deepEqual(approval.permissions, ["network"], "Permissions are kept");
+  let isApproved = async change => {
+    await SpecialPowers.pushPrefEnv({
+      set: [
+        [
+          "hyperfox.plugins.approved",
+          JSON.stringify({ [PLUGIN_ID]: { ...APPROVAL, ...change } }),
+        ],
+      ],
+    });
+    let { approved } = NativePlugins.getTarget(
+      PLUGIN_ID,
+      PLUGIN_URL,
+      gBrowser.selectedBrowser
+    );
+    await SpecialPowers.popPrefEnv();
+    return approved;
+  };
+  ok(await isApproved({}), "Unchanged");
+  ok(!(await isApproved({ matches: [] })), "More addresses");
+  ok(!(await isApproved({ permissions: [] })), "More permissions");
+  if (approval.sandbox !== "full") {
+    ok(!(await isApproved({ sandbox: "full" })), "Less isolation");
+  }
+});
+
 add_task(async function test_activates_directly_once_approved() {
   await BrowserTestUtils.withNewTab("about:blank", async browser => {
     let url = PLUGIN_URL + "?second";

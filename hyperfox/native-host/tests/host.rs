@@ -49,6 +49,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(script: &str, extra_manifest: &str) -> Self {
+        Self::with_env(script, extra_manifest, &[])
+    }
+
+    fn with_env(script: &str, extra_manifest: &str, env: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let plugin = root.path().join("plugins").join(ID);
         fs::create_dir_all(&plugin).unwrap();
@@ -82,13 +86,19 @@ match = "https://example.org/*"
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join("plugin.toml"), "nonsense").unwrap();
 
-        let child = Command::new(env!("CARGO_BIN_EXE_hyperfox-host"))
+        // The browser leaks descriptors into its children too.
+        let child = Command::new("sh")
+            .args(["-c", r#"exec 9<"$0"; exec "$0" "$@""#])
+            .arg(env!("CARGO_BIN_EXE_hyperfox-host"))
             .arg("--plugin-dir")
             .arg(root.path().join("plugins"))
             .arg("--data-dir")
             .arg(root.path().join("data"))
             .args(["--startup-timeout-ms", "1500"])
             .env("SECRET_TOKEN", "hunter2")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -310,4 +320,160 @@ fn malformed_browser_message_ends_the_session() {
         .unwrap();
     assert!(rest.is_empty());
     host.child.wait().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+mod sandbox {
+    use super::*;
+    use std::net::TcpListener;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
+
+    use hyperfox_plugin_sdk::protocol::Sandbox;
+
+    const PROBE: &str = include_str!("probe.py");
+
+    /// Things outside the sandbox that a plugin might want to reach.
+    struct Targets {
+        root: tempfile::TempDir,
+        victim: Child,
+        port: u16,
+        _tcp: TcpListener,
+        _stream: UnixListener,
+        _abstract: UnixListener,
+        _datagram: UnixDatagram,
+    }
+
+    impl Targets {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("secrets")).unwrap();
+            fs::write(root.path().join("secrets/secret"), "hunter2").unwrap();
+            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = tcp.local_addr().unwrap().port();
+            let name = format!("hyperfox-test-{port}");
+            Self {
+                victim: Command::new("sleep").arg("60").spawn().unwrap(),
+                port,
+                _tcp: tcp,
+                _stream: UnixListener::bind(root.path().join("stream")).unwrap(),
+                _abstract: UnixListener::bind_addr(&SocketAddr::from_abstract_name(name).unwrap())
+                    .unwrap(),
+                _datagram: UnixDatagram::bind(root.path().join("datagram")).unwrap(),
+                root,
+            }
+        }
+
+        fn args(&self) -> [String; 4] {
+            let root = self.root.path().display();
+            [
+                format!("{root}/secrets"),
+                root.to_string(),
+                self.port.to_string(),
+                self.victim.id().to_string(),
+            ]
+        }
+
+        /// Returns what a sandboxed plugin managed to do.
+        fn attack(&self, manifest: &str, env: &[(&str, &str)], level: Sandbox) -> String {
+            let args = serde_json::to_string(&self.args()).unwrap();
+            let script = format!(
+                r#"
+send({{"type": "ready"}})
+{PROBE}
+result = ",".join(probe({args})[0])
+send({{"type": "openInBrowser", "url": "https://example.org/" + result}})
+"#
+            );
+            let mut host = Fixture::with_env(&script, manifest, env);
+            host.send(BrowserToHost::Hello {
+                protocol_version: PROTOCOL_VERSION,
+            });
+            match host.receive() {
+                HostToBrowser::Hello { sandbox, .. } => assert_eq!(sandbox, level),
+                other => panic!("unexpected {other:?}"),
+            }
+            host.activate(1, "https://example.org/a");
+            assert_eq!(host.receive(), activated(1, 1));
+            let result = match host.receive() {
+                HostToBrowser::OpenInBrowser { url, .. } => {
+                    url.trim_start_matches("https://example.org/").to_owned()
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            host.disconnect();
+            result
+        }
+    }
+
+    impl Drop for Targets {
+        fn drop(&mut self) {
+            let _ = self.victim.kill();
+            let _ = self.victim.wait();
+        }
+    }
+
+    #[test]
+    fn the_probe_works_outside_the_sandbox() {
+        let output = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/probe.py"))
+            .args(Targets::new().args())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "\n", "{output:?}");
+    }
+
+    #[test]
+    fn plugin_cannot_reach_anything_by_default() {
+        assert_eq!(Targets::new().attack("", &[], Sandbox::Full), "");
+    }
+
+    #[test]
+    fn network_permission_only_opens_the_network() {
+        let manifest = "[permissions]\nrequired = [\"network\"]";
+        assert_eq!(
+            Targets::new().attack(manifest, &[], Sandbox::Full),
+            "tcp,udp"
+        );
+    }
+
+    #[test]
+    fn x11_is_reported_and_only_opens_unix_sockets() {
+        // The kernel limits those with a path to the display's since Landlock ABI 9.
+        let result = Targets::new().attack("", &[("DISPLAY", ":77")], Sandbox::Partial);
+        assert!(
+            ["abstract", "unix,abstract"].contains(&result.as_str()),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn plugin_can_use_its_own_directories() {
+        let script = r#"
+import subprocess
+data = init["dataDir"]
+os.makedirs(os.path.join(data, "a"))
+with open(os.path.join(data, "a", "new"), "w") as f:
+    f.write("kept")
+    os.fchmod(f.fileno(), 0o600)
+os.rename(os.path.join(data, "a", "new"), os.path.join(data, "file"))
+assert os.environ["HOME"] == os.environ["TMPDIR"] == data
+subprocess.run(["true"], check=True)
+open("plugin.toml").read()
+assert not os.path.exists("/proc/self/fd/9")
+try:
+    open("plugin.toml", "a")
+    sys.exit(1)
+except PermissionError:
+    pass
+send({"type": "ready"})
+read()
+"#;
+        let mut host = Fixture::new(script, "");
+        host.activate(1, "https://example.org/a");
+        assert_eq!(host.receive(), activated(1, 1));
+        let root = host.disconnect();
+        let file = root.path().join("data").join(ID).join("file");
+        assert_eq!(fs::read_to_string(file).unwrap(), "kept");
+    }
 }

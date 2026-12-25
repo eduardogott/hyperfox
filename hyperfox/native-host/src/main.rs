@@ -6,6 +6,7 @@
 
 mod host;
 mod manifest;
+mod sandbox;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -39,6 +40,13 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Conf
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(sandbox::LAUNCH_FLAG.as_ref()) {
+        if let Err(e) = sandbox::launch(std::env::args_os().skip(2).collect()) {
+            eprintln!("hyperfox-host: cannot start a sandboxed plugin: {e}");
+        }
+        return ExitCode::FAILURE;
+    }
     let Some(config) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

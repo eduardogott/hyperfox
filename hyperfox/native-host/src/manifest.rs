@@ -10,7 +10,7 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 
-use hyperfox_plugin_sdk::protocol::{PluginInfo, PROTOCOL_VERSION};
+use hyperfox_plugin_sdk::protocol::{Permission, PluginInfo, PROTOCOL_VERSION};
 use serde::Deserialize;
 
 pub const MANIFEST_NAME: &str = "plugin.toml";
@@ -27,8 +27,8 @@ struct RawManifest {
     /// Keyed by `<os>-<arch>`, e.g. `linux-x86_64`.
     executable: BTreeMap<String, String>,
     handlers: Vec<RawHandler>,
-    #[serde(default, rename = "permissions")]
-    _permissions: RawPermissions,
+    #[serde(default)]
+    permissions: RawPermissions,
     #[serde(default)]
     behavior: RawBehavior,
 }
@@ -61,27 +61,15 @@ struct RawHandler {
     pattern: String,
 }
 
-/// Validated but not enforced yet: see `hyperfox/docs/security.md`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawPermissions {
-    #[serde(rename = "required")]
-    _required: Vec<Permission>,
-    #[serde(rename = "optional")]
-    _optional: Vec<Permission>,
+    required: Vec<Permission>,
+    optional: Vec<Permission>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Permission {
-    Audio,
-    Camera,
-    Clipboard,
-    Filesystem,
-    Microphone,
-    Network,
-    Notifications,
-}
+/// The rest exist in the manifest format, but nothing can grant them yet.
+const SUPPORTED_PERMISSIONS: &[Permission] = &[Permission::Clipboard, Permission::Network];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -128,6 +116,12 @@ impl Plugin {
             return Err("executable is not a file inside the plugin directory".into());
         }
 
+        let mut permissions = raw.permissions.required;
+        permissions.extend(raw.permissions.optional);
+        permissions.retain(|p| SUPPORTED_PERMISSIONS.contains(p));
+        permissions.sort();
+        permissions.dedup();
+
         Ok(Self {
             info: PluginInfo {
                 id: raw.plugin.id,
@@ -135,6 +129,7 @@ impl Plugin {
                 version: raw.plugin.version.to_string(),
                 description: raw.plugin.description,
                 matches: raw.handlers.into_iter().map(|h| h.pattern).collect(),
+                permissions,
             },
             directory,
             executable,
@@ -167,6 +162,16 @@ fn validate(raw: &RawManifest) -> Result<(), String> {
         return Err(format!(
             "needs host API {}..={}, this host provides {PROTOCOL_VERSION}",
             raw.api.min, raw.api.max
+        ));
+    }
+    if let Some(permission) = raw
+        .permissions
+        .required
+        .iter()
+        .find(|p| !SUPPORTED_PERMISSIONS.contains(p))
+    {
+        return Err(format!(
+            "needs the permission {permission:?}, which is not supported yet"
         ));
     }
     for path in raw.executable.values() {
@@ -317,6 +322,18 @@ match = "https://example.org/*"
         let ok = manifest() + "[permissions]\nrequired = [\"network\"]\n";
         assert!(load(&ok).is_ok());
         assert!(load(&ok.replace("network", "everything")).is_err());
+    }
+
+    #[test]
+    fn permissions_that_cannot_be_granted() {
+        let required = manifest() + "[permissions]\nrequired = [\"camera\"]\n";
+        assert!(load(&required).unwrap_err().contains("not supported"));
+        let optional =
+            manifest() + "[permissions]\nrequired = [\"network\"]\noptional = [\"camera\"]\n";
+        assert_eq!(
+            load(&optional).unwrap().info.permissions,
+            [Permission::Network]
+        );
     }
 
     #[test]

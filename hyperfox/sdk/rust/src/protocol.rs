@@ -78,6 +78,7 @@ pub enum HostToBrowser {
     Hello {
         protocol_version: u32,
         host_version: String,
+        sandbox: Sandbox,
         plugins: Vec<PluginInfo>,
         rejected: Vec<RejectedPlugin>,
     },
@@ -109,6 +110,30 @@ pub struct PluginInfo {
     pub version: String,
     pub description: String,
     pub matches: Vec<String>,
+    /// Those the plugin asks for and the host can grant.
+    pub permissions: Vec<Permission>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Permission {
+    Audio,
+    Camera,
+    Clipboard,
+    Filesystem,
+    Microphone,
+    Network,
+    Notifications,
+}
+
+/// How well plugins are isolated on this system.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Sandbox {
+    None,
+    /// The display server still lets plugins observe and control other windows.
+    Partial,
+    Full,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

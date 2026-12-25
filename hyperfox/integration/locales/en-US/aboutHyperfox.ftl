@@ -10,7 +10,14 @@ hyperfox-title = Native plugins
 ##   $sites (string) - List of the URL patterns a plugin handles.
 
 hyperfox-approve-heading = Open { $host } in { $name }?
-hyperfox-approve-note = { $name } is a program on this computer. It is not sandboxed: it can do anything your user account can. If you allow it, it will open instead of these addresses from now on: { $sites }
+hyperfox-approve-note = { $name } is a program on this computer. If you allow it, it will open instead of these addresses from now on: { $sites }
+
+hyperfox-sandbox-full = It runs isolated: it can’t open your files or control your other programs.
+# X11 is the older of the two display systems on Linux. Wayland is the newer one.
+hyperfox-sandbox-partial = It runs only partly isolated: it can’t open your files directly, but in this X11 session it can read what you type and control your other programs. Allow it only if you trust it, or use a Wayland session.
+hyperfox-sandbox-none = It is not isolated: it can do anything your user account can. Allow it only if you trust it.
+hyperfox-network-allowed = It can use the internet and your local network.
+hyperfox-network-blocked = It can’t use the network.
 
 hyperfox-running-heading = Open in { $name }
 hyperfox-running-note = This address is shown in a separate { $name } window.

@@ -25,7 +25,15 @@ linux-x86_64 = "plugin.py"
 linux-aarch64 = "plugin.py"
 [[handlers]]
 match = "https://example.org/*"
+[permissions]
+required = ["network"]
 `;
+
+const APPROVAL = {
+  matches: ["https://example.org/*"],
+  permissions: ["network"],
+  sandbox: "none",
+};
 
 // Installs the test plugin and starts the host.
 async function setUpPlugin({ approved = false } = {}) {
@@ -45,9 +53,7 @@ async function setUpPlugin({ approved = false } = {}) {
       ["hyperfox.plugins.extraDir", root],
       [
         "hyperfox.plugins.approved",
-        approved
-          ? JSON.stringify({ [PLUGIN_ID]: ["https://example.org/*"] })
-          : "{}",
+        approved ? JSON.stringify({ [PLUGIN_ID]: APPROVAL }) : "{}",
       ],
       // Any bundled plugin would compete for example.org.
       ["hyperfox.plugins.disabled", "org.hyperfox.demo"],

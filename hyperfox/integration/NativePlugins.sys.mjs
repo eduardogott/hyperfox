@@ -21,6 +21,9 @@ const REQUEST_TOPIC = "http-on-modify-request";
 const DISCARDED_TOPIC = "browsing-context-discarded";
 const MAX_HOST_RESTARTS = 3;
 
+/** How well the host isolates plugins, from worst to best. */
+const SANDBOX_LEVELS = ["none", "partial", "full"];
+
 /**
  * @typedef {object} Plugin
  * @property {string} id Reverse-DNS identifier.
@@ -28,6 +31,7 @@ const MAX_HOST_RESTARTS = 3;
  * @property {string} version Semantic version.
  * @property {string} description One-line summary, possibly empty.
  * @property {string[]} matches The URL patterns it asks to handle.
+ * @property {string[]} permissions What the sandbox lets it use.
  * @property {MatchPatternSet} patterns `matches`, compiled.
  * @property {boolean} running Whether an instance is up.
  */
@@ -51,6 +55,7 @@ export const NativePlugins = new (class {
   /** @type {Map<string, Plugin>} */
   #plugins = new Map();
   #rejected = [];
+  #sandbox = SANDBOX_LEVELS[0];
   #host = null;
   #hostRestarts = 0;
   #observing = false;
@@ -122,15 +127,17 @@ export const NativePlugins = new (class {
     let navigation = this.#tabs.get(browser.browserId)?.navigation;
     return {
       plugin,
+      sandbox: this.#sandbox,
       approved: this.#isApproved(plugin),
       userInitiated: navigation?.url === url && navigation.userInitiated,
     };
   }
 
-  // Remembers that the user lets a plugin handle its current patterns.
+  // Remembers that the user accepts the plugin as it is now.
   approve(pluginId) {
     let approved = this.#readApproved();
-    approved[pluginId] = this.#plugins.get(pluginId).matches;
+    let { matches, permissions } = this.#plugins.get(pluginId);
+    approved[pluginId] = { matches, permissions, sandbox: this.#sandbox };
     Services.prefs.setStringPref(PREF_APPROVED, JSON.stringify(approved));
   }
 
@@ -313,12 +320,16 @@ export const NativePlugins = new (class {
     return new Set(ids.split(",").filter(Boolean));
   }
 
-  // Approval covers exact patterns, so an updated plugin can't widen it.
+  // An updated plugin can't widen what the user approved, and neither can a
+  // session that isolates plugins less.
   #isApproved(plugin) {
     let approved = this.#readApproved()[plugin.id];
     return (
-      Array.isArray(approved) &&
-      plugin.matches.every(match => approved.includes(match))
+      !!approved &&
+      plugin.matches.every(match => approved.matches.includes(match)) &&
+      plugin.permissions.every(p => approved.permissions.includes(p)) &&
+      SANDBOX_LEVELS.indexOf(this.#sandbox) >=
+        SANDBOX_LEVELS.indexOf(approved.sandbox)
     );
   }
 
@@ -381,6 +392,7 @@ export const NativePlugins = new (class {
     }
     this.#host = host;
     this.#rejected = hello.rejected;
+    this.#sandbox = hello.sandbox;
     this.#plugins = new Map();
     for (let info of hello.plugins) {
       try {
