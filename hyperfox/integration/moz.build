@@ -1,0 +1,30 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+with Files("**"):
+    BUG_COMPONENT = ("Firefox", "General")
+
+BROWSER_CHROME_MANIFESTS += [
+    "test/browser/browser.toml",
+]
+
+EXTRA_COMPONENTS += [
+    "HyperfoxComponents.manifest",
+]
+
+JAR_MANIFESTS += ["jar.mn"]
+
+JS_PREFERENCE_FILES += [
+    "prefs/00-hyperfox.js",
+]
+
+MOZ_SRC_FILES += [
+    "AboutHyperfox.sys.mjs",
+    "NativeHost.sys.mjs",
+    "NativePlugins.sys.mjs",
+]
+
+XPCOM_MANIFESTS += [
+    "components.conf",
+]

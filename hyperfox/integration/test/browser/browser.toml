@@ -1,0 +1,19 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+[DEFAULT]
+support-files = [
+  "head.js",
+  "plugin.py",
+  "redirect.sjs",
+]
+run-if = [
+  "os == 'linux'",
+]
+
+["browser_plugin_failure.js"]
+
+["browser_plugin_routing.js"]
+
+["browser_privacy_defaults.js"]

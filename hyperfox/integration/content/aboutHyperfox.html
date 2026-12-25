@@ -1,0 +1,58 @@
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this file,
+   - You can obtain one at http://mozilla.org/MPL/2.0/. -->
+
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src chrome:; object-src 'none'"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title data-l10n-id="hyperfox-title"></title>
+    <link rel="icon" href="chrome://global/skin/icons/info.svg" />
+    <link rel="stylesheet" href="chrome://global/skin/in-content/common.css" />
+    <link
+      rel="stylesheet"
+      href="chrome://browser/content/hyperfox/aboutHyperfox.css"
+    />
+    <link rel="localization" href="hyperfox/aboutHyperfox.ftl" />
+    <script
+      type="module"
+      src="chrome://global/content/elements/moz-button.mjs"
+    ></script>
+    <script
+      type="module"
+      src="chrome://global/content/elements/moz-toggle.mjs"
+    ></script>
+    <script
+      type="module"
+      src="chrome://browser/content/hyperfox/aboutHyperfox.mjs"
+    ></script>
+  </head>
+  <body>
+    <main id="target" hidden>
+      <h1 id="target-heading"></h1>
+      <p id="target-url" dir="ltr"></p>
+      <p id="target-note"></p>
+      <div class="actions">
+        <moz-button id="open-plugin" type="primary"></moz-button>
+        <moz-button
+          id="open-website"
+          data-l10n-id="hyperfox-open-website"
+        ></moz-button>
+      </div>
+    </main>
+    <main id="manage" hidden>
+      <h1 data-l10n-id="hyperfox-manage-heading"></h1>
+      <p id="no-plugins" data-l10n-id="hyperfox-no-plugins" hidden></p>
+      <ul id="plugins"></ul>
+      <section id="rejected-section" hidden>
+        <h2 data-l10n-id="hyperfox-rejected-heading"></h2>
+        <ul id="rejected"></ul>
+      </section>
+    </main>
+  </body>
+</html>
