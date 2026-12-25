@@ -1,0 +1,26 @@
+manifest_version = 1
+
+[plugin]
+id = "org.hyperfox.demo"
+name = "Native Demo"
+version = "0.1.0"
+description = "Replaces example.org with a small native window."
+authors = ["Hyperfox contributors"]
+license = "MPL-2.0"
+
+[api]
+min = 1
+max = 1
+
+[executable]
+linux-x86_64 = "hyperfox-demo-plugin"
+linux-aarch64 = "hyperfox-demo-plugin"
+macos-aarch64 = "hyperfox-demo-plugin"
+macos-x86_64 = "hyperfox-demo-plugin"
+windows-x86_64 = "hyperfox-demo-plugin.exe"
+
+[[handlers]]
+match = "https://example.org/*"
+
+[behavior]
+multiple_instances = false

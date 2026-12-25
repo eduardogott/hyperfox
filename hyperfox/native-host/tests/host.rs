@@ -1,0 +1,313 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+//! Drives the real host binary with a plugin written in Python, so the tests
+//! also cover the protocol from outside the Rust SDK.
+#![cfg(unix)]
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use hyperfox_plugin_sdk::protocol::{
+    read_message, write_message, BrowserToHost, HostToBrowser, PROTOCOL_VERSION,
+};
+
+const ID: &str = "org.example.test";
+
+const PRELUDE: &str = r#"#!/usr/bin/env python3
+import json, os, struct, sys, time
+def read():
+    header = sys.stdin.buffer.read(4)
+    if len(header) < 4:
+        return None
+    return json.loads(sys.stdin.buffer.read(struct.unpack("<I", header)[0]))
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(struct.pack("<I", len(body)) + body)
+    sys.stdout.buffer.flush()
+init = read()
+"#;
+
+/// Echoes every address back, which makes deliveries observable.
+const ECHO: &str = r#"
+send({"type": "ready"})
+send({"type": "openInBrowser", "url": init["url"]})
+while (message := read()) and message["type"] != "shutdown":
+    send({"type": "openInBrowser", "url": message["url"]})
+open(os.path.join(init["dataDir"], "stopped"), "w").close()
+"#;
+
+struct Fixture {
+    child: Child,
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(script: &str, extra_manifest: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = root.path().join("plugins").join(ID);
+        fs::create_dir_all(&plugin).unwrap();
+        let executable = plugin.join("plugin.py");
+        fs::write(&executable, format!("{PRELUDE}{script}")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            plugin.join("plugin.toml"),
+            format!(
+                r#"
+manifest_version = 1
+[plugin]
+id = "{ID}"
+name = "Test"
+version = "1.0.0"
+[api]
+min = 1
+max = 1
+[executable]
+{}-{} = "plugin.py"
+[[handlers]]
+match = "https://example.org/*"
+{extra_manifest}
+"#,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        )
+        .unwrap();
+        let broken = root.path().join("plugins/org.example.broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("plugin.toml"), "nonsense").unwrap();
+
+        let child = Command::new(env!("CARGO_BIN_EXE_hyperfox-host"))
+            .arg("--plugin-dir")
+            .arg(root.path().join("plugins"))
+            .arg("--data-dir")
+            .arg(root.path().join("data"))
+            .args(["--startup-timeout-ms", "1500"])
+            .env("SECRET_TOKEN", "hunter2")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self { child, root }
+    }
+
+    fn send(&mut self, message: BrowserToHost) {
+        write_message(self.child.stdin.as_mut().unwrap(), &message).unwrap();
+    }
+
+    fn receive(&mut self) -> HostToBrowser {
+        read_message(self.child.stdout.as_mut().unwrap())
+            .unwrap()
+            .expect("host closed the connection")
+    }
+
+    fn activate(&mut self, request_id: u64, url: &str) {
+        self.send(BrowserToHost::Activate {
+            request_id,
+            plugin_id: ID.into(),
+            url: url.into(),
+        });
+    }
+
+    fn expect_opened(&mut self, expected: &str) {
+        match self.receive() {
+            HostToBrowser::OpenInBrowser { url, .. } => assert_eq!(url, expected),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn disconnect(mut self) -> tempfile::TempDir {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+        self.root
+    }
+}
+
+fn activated(request_id: u64, instance_id: u64) -> HostToBrowser {
+    HostToBrowser::Activated {
+        request_id,
+        instance_id,
+    }
+}
+
+fn stopped_marker(root: &Path) -> bool {
+    root.join("data").join(ID).join("stopped").exists()
+}
+
+#[test]
+fn lists_valid_and_rejected_plugins() {
+    let mut host = Fixture::new(ECHO, "");
+    host.send(BrowserToHost::Hello {
+        protocol_version: PROTOCOL_VERSION,
+    });
+    match host.receive() {
+        HostToBrowser::Hello {
+            plugins, rejected, ..
+        } => {
+            assert_eq!(plugins.len(), 1);
+            assert_eq!(plugins[0].matches, ["https://example.org/*"]);
+            assert_eq!(rejected.len(), 1);
+            assert_eq!(rejected[0].directory, "org.example.broken");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    host.disconnect();
+}
+
+#[test]
+fn reuses_one_instance_and_shuts_it_down() {
+    let mut host = Fixture::new(ECHO, "");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_opened("https://example.org/a");
+    host.activate(2, "https://example.org/b");
+    assert_eq!(host.receive(), activated(2, 1));
+    host.expect_opened("https://example.org/b");
+    let root = host.disconnect();
+    assert!(stopped_marker(root.path()));
+}
+
+#[test]
+fn requests_made_during_startup_wait_for_ready() {
+    let mut host = Fixture::new(&format!("time.sleep(0.3){ECHO}"), "");
+    host.activate(1, "https://example.org/a");
+    host.activate(2, "https://example.org/b");
+    assert_eq!(host.receive(), activated(1, 1));
+    assert_eq!(host.receive(), activated(2, 1));
+    host.expect_opened("https://example.org/a");
+    host.expect_opened("https://example.org/b");
+    host.disconnect();
+}
+
+#[test]
+fn multiple_instances_when_requested() {
+    let mut host = Fixture::new(ECHO, "[behavior]\nmultiple_instances = true");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_opened("https://example.org/a");
+    host.activate(2, "https://example.org/b");
+    assert_eq!(host.receive(), activated(2, 2));
+    host.disconnect();
+}
+
+#[test]
+fn plugin_crash_is_reported_and_the_host_survives() {
+    let mut host = Fixture::new("send({'type': 'ready'})\nos.abort()", "");
+    for request in 1..=2 {
+        host.activate(request, "https://example.org/a");
+        assert_eq!(host.receive(), activated(request, request));
+        assert_eq!(
+            host.receive(),
+            HostToBrowser::PluginExited {
+                plugin_id: ID.into(),
+                instance_id: request,
+                clean: false
+            }
+        );
+    }
+    host.disconnect();
+}
+
+fn expect_failure(script: &str) {
+    let mut host = Fixture::new(script, "");
+    host.activate(7, "https://example.org/a");
+    match host.receive() {
+        HostToBrowser::ActivateFailed { request_id, .. } => assert_eq!(request_id, 7),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        host.receive(),
+        HostToBrowser::PluginExited { clean: false, .. }
+    ));
+    host.disconnect();
+}
+
+#[test]
+fn startup_failures_are_reported() {
+    expect_failure("sys.exit(1)");
+    expect_failure("time.sleep(60)");
+    expect_failure("sys.stdout.buffer.write(b'\\xff' * 64); sys.stdout.flush(); time.sleep(60)");
+}
+
+#[test]
+fn rejects_unknown_plugins_and_non_web_addresses() {
+    let mut host = Fixture::new(ECHO, "");
+    host.send(BrowserToHost::Activate {
+        request_id: 1,
+        plugin_id: "org.example.missing".into(),
+        url: "https://example.org/".into(),
+    });
+    assert!(matches!(
+        host.receive(),
+        HostToBrowser::ActivateFailed { request_id: 1, .. }
+    ));
+    host.activate(2, "file:///etc/passwd");
+    assert!(matches!(
+        host.receive(),
+        HostToBrowser::ActivateFailed { request_id: 2, .. }
+    ));
+    host.disconnect();
+}
+
+#[test]
+fn plugin_cannot_open_non_web_addresses() {
+    let script = r#"
+send({"type": "ready"})
+send({"type": "openInBrowser", "url": "file:///etc/passwd"})
+send({"type": "openInBrowser", "url": "https://example.org/ok"})
+read()
+"#;
+    let mut host = Fixture::new(script, "");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_opened("https://example.org/ok");
+    host.disconnect();
+}
+
+#[test]
+fn plugin_environment_is_filtered() {
+    let script = r#"
+send({"type": "ready"})
+visible = "yes" if "SECRET_TOKEN" in os.environ else "no"
+path = "yes" if "PATH" in os.environ else "no"
+send({"type": "openInBrowser", "url": f"https://example.org/{visible}-{path}"})
+read()
+"#;
+    let mut host = Fixture::new(script, "");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_opened("https://example.org/no-yes");
+    host.disconnect();
+}
+
+#[test]
+fn unresponsive_plugin_is_killed_at_shutdown() {
+    let mut host = Fixture::new("send({'type': 'ready'})\ntime.sleep(60)", "");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    let start = Instant::now();
+    host.disconnect();
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn malformed_browser_message_ends_the_session() {
+    let mut host = Fixture::new(ECHO, "");
+    use std::io::Write;
+    let mut stdin = host.child.stdin.take().unwrap();
+    stdin.write_all(&[2, 0, 0, 0, b'{', b'x']).unwrap();
+    let mut rest = Vec::new();
+    host.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut rest)
+        .unwrap();
+    assert!(rest.is_empty());
+    host.child.wait().unwrap();
+}
