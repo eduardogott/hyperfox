@@ -312,6 +312,8 @@ impl eframe::App for HttpClient {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
+                // Only sent to plugins shown in a tab.
+                HostEvent::View(_) => {}
                 HostEvent::Shutdown => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }

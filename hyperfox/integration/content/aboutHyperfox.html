@@ -47,6 +47,26 @@
         ></moz-button>
       </div>
     </main>
+    <main id="view" hidden>
+      <div id="view-bar">
+        <span id="view-name"></span>
+        <moz-button
+          id="view-open-website"
+          type="ghost"
+          size="small"
+          data-l10n-id="hyperfox-open-website"
+        ></moz-button>
+      </div>
+      <div id="view-surface">
+        <textarea
+          id="view-text"
+          autocomplete="off"
+          maxlength="65536"
+          spellcheck="false"
+        ></textarea>
+        <canvas></canvas>
+      </div>
+    </main>
     <main id="manage" hidden>
       <h1 data-l10n-id="hyperfox-manage-heading"></h1>
       <p id="no-plugins" data-l10n-id="hyperfox-no-plugins" hidden></p>

@@ -2,7 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-main {
+#target,
+#manage {
   max-width: 40em;
   margin-inline: auto;
   padding-inline: var(--space-xlarge);
@@ -18,6 +19,48 @@ main {
   flex-wrap: wrap;
   gap: var(--space-small);
   margin-block-start: var(--space-xlarge);
+}
+
+#view:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* A whole number of pixels, so that the canvas below stays sharp. */
+  box-sizing: border-box;
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
+  height: 36px;
+  padding-inline: var(--space-medium);
+  border-block-end: var(--border-width) solid var(--border-color);
+}
+
+#view-surface {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+
+  > canvas {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* Only receives text. The canvas covers it. */
+  > textarea {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-start: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    resize: none;
+  }
 }
 
 #plugins,

@@ -4,6 +4,7 @@
 
 //! Native plugin host. Started by the browser, which owns its stdin and stdout.
 
+mod frames;
 mod host;
 mod manifest;
 mod sandbox;
@@ -43,7 +44,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(sandbox::LAUNCH_FLAG.as_ref()) {
         if let Err(e) = sandbox::launch(std::env::args_os().skip(2).collect()) {
-            eprintln!("hyperfox-host: cannot start a sandboxed plugin: {e}");
+            eprintln!("hyperfox-host: cannot start a plugin: {e}");
         }
         return ExitCode::FAILURE;
     }

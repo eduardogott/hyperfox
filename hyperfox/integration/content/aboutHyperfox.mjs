@@ -6,6 +6,8 @@ const { NativePlugins } = ChromeUtils.importESModule(
   "moz-src:///hyperfox/integration/NativePlugins.sys.mjs"
 );
 
+import { PluginView } from "chrome://browser/content/hyperfox/PluginView.mjs";
+
 const browser = window.browsingContext.embedderElement;
 const params = new URLSearchParams(document.location.search);
 const pluginId = params.get("plugin");
@@ -13,9 +15,15 @@ const url = params.get("url");
 
 const $ = id => document.getElementById(id);
 
-function renderTarget({ plugin, approved, sandbox }) {
+/** Set while the plugin is shown in this page. */
+let view = null;
+let stopped = false;
+
+function renderTarget({ plugin, approved }) {
   let state = "ready";
-  if (!approved) {
+  if (stopped) {
+    state = "stopped";
+  } else if (!approved) {
     state = "approve";
   } else if (plugin.running) {
     state = "running";
@@ -33,10 +41,10 @@ function renderTarget({ plugin, approved, sandbox }) {
   $("target-sandbox").hidden = approved;
   document.l10n.setAttributes(
     $("target-sandbox"),
-    `hyperfox-sandbox-${sandbox}`,
+    `hyperfox-sandbox-${plugin.sandbox}`,
     { name: plugin.name }
   );
-  $("target-network").hidden = approved || sandbox === "none";
+  $("target-network").hidden = approved || plugin.sandbox === "none";
   document.l10n.setAttributes(
     $("target-network"),
     plugin.permissions.includes("network")
@@ -81,8 +89,9 @@ function renderManage() {
 function render() {
   let target =
     pluginId && url ? NativePlugins.getTarget(pluginId, url, browser) : null;
-  $("target").hidden = !target;
-  $("manage").hidden = !!target;
+  $("view").hidden = !view;
+  $("target").hidden = view || !target;
+  $("manage").hidden = view || !!target;
   if (target) {
     renderTarget(target);
   } else {
@@ -91,10 +100,26 @@ function render() {
   return target;
 }
 
-async function openPlugin() {
+function showView(plugin) {
+  $("view-name").textContent = plugin.name;
+  $("view-text").ariaLabel = plugin.name;
+  document.querySelector("title").removeAttribute("data-l10n-id");
+  document.title = plugin.name;
+  view = new PluginView($("view-surface"), () => {
+    view = null;
+    stopped = true;
+    render();
+  });
+  render();
+}
+
+async function openPlugin({ plugin }) {
   $("open-plugin").disabled = true;
+  if (plugin.display === "tab") {
+    showView(plugin);
+  }
   try {
-    await NativePlugins.open(pluginId, url, browser);
+    await NativePlugins.open(pluginId, url, browser, view);
   } catch (e) {
     console.error(`Falling back to the website for ${pluginId}:`, e);
     NativePlugins.openWebsite(pluginId, url, browser);
@@ -104,20 +129,27 @@ async function openPlugin() {
 
 $("open-plugin").addEventListener("click", () => {
   NativePlugins.approve(pluginId);
-  openPlugin();
+  openPlugin(NativePlugins.getTarget(pluginId, url, browser));
 });
-$("open-website").addEventListener("click", () =>
-  NativePlugins.openWebsite(pluginId, url, browser)
-);
+for (let id of ["open-website", "view-open-website"]) {
+  $(id).addEventListener("click", () =>
+    NativePlugins.openWebsite(pluginId, url, browser)
+  );
+}
 
 Services.obs.addObserver(render, NativePlugins.CHANGED_TOPIC);
 window.addEventListener(
   "unload",
-  () => Services.obs.removeObserver(render, NativePlugins.CHANGED_TOPIC),
+  () => {
+    Services.obs.removeObserver(render, NativePlugins.CHANGED_TOPIC);
+    if (view) {
+      NativePlugins.closeView(view);
+    }
+  },
   { once: true }
 );
 
 let target = render();
 if (target?.approved && target.userInitiated) {
-  openPlugin();
+  openPlugin(target);
 }

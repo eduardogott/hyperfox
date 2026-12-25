@@ -36,16 +36,25 @@ const APPROVAL = {
 };
 
 // Installs the test plugin and starts the host.
-async function setUpPlugin({ approved = false } = {}) {
+async function setUpPlugin({
+  approved = false,
+  display = "window",
+  script = "plugin.py",
+} = {}) {
   let root = await IOUtils.createUniqueDirectory(
     PathUtils.tempDir,
     "native-plugins"
   );
   let directory = PathUtils.join(root, PLUGIN_ID);
   await IOUtils.makeDirectory(directory);
-  await IOUtils.writeUTF8(PathUtils.join(directory, "plugin.toml"), MANIFEST);
+  await IOUtils.writeUTF8(
+    PathUtils.join(directory, "plugin.toml"),
+    `${MANIFEST}[behavior]
+display = "${display}"
+`
+  );
   let executable = PathUtils.join(directory, "plugin.py");
-  await IOUtils.copy(getTestFilePath("plugin.py"), executable);
+  await IOUtils.copy(getTestFilePath(script), executable);
   await IOUtils.setPermissions(executable, 0o755);
 
   await SpecialPowers.pushPrefEnv({
@@ -67,22 +76,22 @@ async function setUpPlugin({ approved = false } = {}) {
   registerCleanupFunction(async () => {
     await NativePlugins.uninit();
     await IOUtils.remove(root, { recursive: true });
-    await IOUtils.remove(urlLog(), { ignoreAbsent: true });
+    await IOUtils.remove(dataFile(""), { recursive: true });
   });
 }
 
-function urlLog() {
-  return PathUtils.join(
+function dataFile(name) {
+  let directory = PathUtils.join(
     PathUtils.profileDir,
     "native-plugins",
-    PLUGIN_ID,
-    "urls"
+    PLUGIN_ID
   );
+  return name ? PathUtils.join(directory, name) : directory;
 }
 
 async function receivedUrls() {
   try {
-    return (await IOUtils.readUTF8(urlLog())).trim().split("\n");
+    return (await IOUtils.readUTF8(dataFile("urls"))).trim().split("\n");
   } catch {
     return [];
   }

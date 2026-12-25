@@ -60,6 +60,7 @@ export class NativeHost {
    *
    * @param {string} pluginId
    * @param {string} url
+   * @returns {Promise<object>} The host's `activated` message.
    */
   activate(pluginId, url) {
     let requestId = this.#nextRequestId++;
@@ -71,6 +72,18 @@ export class NativeHost {
 
   close(pluginId) {
     this.#send({ type: "close", pluginId });
+  }
+
+  closeInstance(instanceId) {
+    this.#send({ type: "closeInstance", instanceId });
+  }
+
+  /**
+   * @param {number} instanceId An instance shown in a tab.
+   * @param {object} event See `ViewEvent` in sdk/rust/src/protocol.rs.
+   */
+  sendViewEvent(instanceId, event) {
+    this.#send({ type: "view", instanceId, event });
   }
 
   /** Disconnects, which makes the host shut its plugins down and exit. */
@@ -124,7 +137,7 @@ export class NativeHost {
     let request = this.#pendingActivations.get(message.requestId);
     this.#pendingActivations.delete(message.requestId);
     if (message.type === "activated") {
-      request?.resolve();
+      request?.resolve(message);
     } else {
       request?.reject(new Error(message.message));
     }

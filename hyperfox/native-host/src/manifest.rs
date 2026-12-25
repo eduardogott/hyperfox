@@ -10,8 +10,10 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 
-use hyperfox_plugin_sdk::protocol::{Permission, PluginInfo, PROTOCOL_VERSION};
+use hyperfox_plugin_sdk::protocol::{Display, Permission, PluginInfo, PROTOCOL_VERSION};
 use serde::Deserialize;
+
+use crate::sandbox;
 
 pub const MANIFEST_NAME: &str = "plugin.toml";
 const MANIFEST_VERSION: u32 = 1;
@@ -74,6 +76,7 @@ const SUPPORTED_PERMISSIONS: &[Permission] = &[Permission::Clipboard, Permission
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawBehavior {
+    display: Display,
     multiple_instances: bool,
 }
 
@@ -130,6 +133,8 @@ impl Plugin {
                 description: raw.plugin.description,
                 matches: raw.handlers.into_iter().map(|h| h.pattern).collect(),
                 permissions,
+                display: raw.behavior.display,
+                sandbox: sandbox::detect(raw.behavior.display),
             },
             directory,
             executable,
@@ -173,6 +178,9 @@ fn validate(raw: &RawManifest) -> Result<(), String> {
         return Err(format!(
             "needs the permission {permission:?}, which is not supported yet"
         ));
+    }
+    if raw.behavior.display == Display::Tab && !cfg!(target_os = "linux") {
+        return Err("plugins shown in a tab are only supported on Linux".into());
     }
     for path in raw.executable.values() {
         let mut components = Path::new(path).components().peekable();

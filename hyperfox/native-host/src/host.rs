@@ -13,17 +13,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hyperfox_plugin_sdk::protocol::{
-    read_message, write_message, BrowserToHost, HostToBrowser, HostToPlugin, Initialize,
-    Permission, PluginToHost, RejectedPlugin, Sandbox, PROTOCOL_VERSION,
+    read_message, write_message, BrowserToHost, Display, HostToBrowser, HostToPlugin, Initialize,
+    Permission, PluginToHost, RejectedPlugin, PROTOCOL_VERSION,
 };
 use url::Url;
 
+use crate::frames::FrameMemory;
 use crate::manifest::{Plugin, MANIFEST_NAME};
 use crate::sandbox::{self, Policy};
 
 const EXIT_GRACE: Duration = Duration::from_millis(250);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-const PLUGIN_QUEUE_LEN: usize = 32;
+const PLUGIN_QUEUE_LEN: usize = 256;
 
 /// Everything else in the browser's environment is withheld from plugins. The
 /// sandbox withholds more.
@@ -65,6 +66,23 @@ struct Instance {
     queue: SyncSender<HostToPlugin>,
     /// Set until the plugin reports that it is ready.
     starting: Option<Starting>,
+    /// Set once the plugin was asked to exit.
+    closing: Option<Instant>,
+    /// Set for plugins shown in a tab.
+    frames: Option<FrameMemory>,
+}
+
+impl Instance {
+    fn deadline(&self) -> Option<Instant> {
+        let starting = self.starting.as_ref().map(|s| s.deadline);
+        starting.into_iter().chain(self.closing).min()
+    }
+
+    fn close(&mut self) {
+        let _ = self.queue.try_send(HostToPlugin::Shutdown);
+        self.closing
+            .get_or_insert_with(|| Instant::now() + SHUTDOWN_GRACE);
+    }
 }
 
 struct Starting {
@@ -74,7 +92,6 @@ struct Starting {
 
 pub struct Host {
     config: Config,
-    sandbox: Sandbox,
     plugins: BTreeMap<String, Plugin>,
     rejected: Vec<RejectedPlugin>,
     instances: BTreeMap<u64, Instance>,
@@ -89,7 +106,6 @@ impl Host {
         let (plugins, rejected) = discover(&config.plugin_dirs);
         Self {
             config,
-            sandbox: sandbox::detect(),
             plugins,
             rejected,
             instances: BTreeMap::new(),
@@ -126,7 +142,7 @@ impl Host {
                 Some(Event::BrowserClosed) => break Ok(()),
                 Some(Event::Plugin(id, message)) => self.on_plugin_message(id, message),
                 Some(Event::PluginClosed(id)) => self.on_plugin_closed(id),
-                None => self.expire_starting(),
+                None => self.expire(),
             };
             if let Err(e) = handled {
                 break Err(e);
@@ -136,13 +152,9 @@ impl Host {
         result
     }
 
-    /// Returns `None` when a starting plugin's deadline passes first.
+    /// Returns `None` when the deadline of an instance passes first.
     fn next_event(&self) -> Option<Event> {
-        let deadline = self
-            .instances
-            .values()
-            .filter_map(|i| Some(i.starting.as_ref()?.deadline))
-            .min();
+        let deadline = self.instances.values().filter_map(Instance::deadline).min();
         match deadline {
             // `self.events` keeps the channel connected.
             None => Some(self.inbox.recv().unwrap()),
@@ -170,7 +182,6 @@ impl Host {
                 self.send(HostToBrowser::Hello {
                     protocol_version: PROTOCOL_VERSION,
                     host_version: env!("CARGO_PKG_VERSION").into(),
-                    sandbox: self.sandbox,
                     plugins: self.plugins.values().map(|p| p.info.clone()).collect(),
                     rejected: self.rejected.clone(),
                 })
@@ -183,6 +194,7 @@ impl Host {
                 Ok(Some(instance_id)) => self.send(HostToBrowser::Activated {
                     request_id,
                     instance_id,
+                    frames: None,
                 }),
                 Ok(None) => Ok(()),
                 Err(message) => self.send(HostToBrowser::ActivateFailed {
@@ -191,10 +203,23 @@ impl Host {
                 }),
             },
             BrowserToHost::Close { plugin_id } => {
-                for instance in self.instances.values() {
+                for instance in self.instances.values_mut() {
                     if instance.plugin_id == plugin_id {
-                        let _ = instance.queue.try_send(HostToPlugin::Shutdown);
+                        instance.close();
                     }
+                }
+                Ok(())
+            }
+            BrowserToHost::CloseInstance { instance_id } => {
+                if let Some(instance) = self.instances.get_mut(&instance_id) {
+                    instance.close();
+                }
+                Ok(())
+            }
+            BrowserToHost::View { instance_id, event } => {
+                if let Some(instance) = self.instances.get(&instance_id) {
+                    // A plugin that falls this far behind isn't reading at all.
+                    let _ = instance.queue.try_send(HostToPlugin::View { event });
                 }
                 Ok(())
             }
@@ -213,11 +238,11 @@ impl Host {
         if !is_web_url(&url) {
             return Err("invalid address".into());
         }
-        if !plugin.multiple_instances {
+        if !plugin.multiple_instances && plugin.info.display == Display::Window {
             if let Some((id, instance)) = self
                 .instances
                 .iter_mut()
-                .find(|(_, i)| i.plugin_id == plugin_id)
+                .find(|(_, i)| i.plugin_id == plugin_id && i.closing.is_none())
             {
                 instance
                     .queue
@@ -242,8 +267,13 @@ impl Host {
         let data_dir = self.config.data_dir.join(plugin_id);
         std::fs::create_dir_all(&data_dir)?;
 
+        let frames = match plugin.info.display {
+            Display::Tab => Some(FrameMemory::new()?),
+            Display::Window => None,
+        };
         let mut child = sandbox::command(&Policy {
-            sandbox: self.sandbox,
+            sandbox: plugin.info.sandbox,
+            frames: frames.as_ref(),
             executable: &plugin.executable,
             directory: &plugin.directory,
             data_dir: &data_dir,
@@ -308,6 +338,8 @@ impl Host {
                     deadline: Instant::now() + self.config.startup_timeout,
                     requests: vec![request_id],
                 }),
+                closing: None,
+                frames,
             },
         );
         Ok(())
@@ -320,10 +352,12 @@ impl Host {
         match message {
             PluginToHost::Ready => {
                 let requests = instance.starting.take().map(|s| s.requests);
+                let frames = instance.frames.as_ref().map(FrameMemory::path);
                 for request_id in requests.unwrap_or_default() {
                     self.send(HostToBrowser::Activated {
                         request_id,
                         instance_id: id,
+                        frames: frames.clone(),
                     })?;
                 }
                 Ok(())
@@ -334,7 +368,26 @@ impl Host {
                     return Ok(());
                 }
                 let plugin_id = instance.plugin_id.clone();
-                self.send(HostToBrowser::OpenInBrowser { plugin_id, url })
+                self.send(HostToBrowser::OpenInBrowser {
+                    plugin_id,
+                    instance_id: id,
+                    url,
+                })
+            }
+            PluginToHost::Frame(frame) if instance.frames.is_some() && frame.is_valid() => self
+                .send(HostToBrowser::Frame {
+                    instance_id: id,
+                    frame,
+                }),
+            PluginToHost::Cursor { name } if instance.frames.is_some() => {
+                self.send(HostToBrowser::Cursor {
+                    instance_id: id,
+                    name,
+                })
+            }
+            PluginToHost::Frame(_) | PluginToHost::Cursor { .. } => {
+                eprintln!("hyperfox-host: instance {id} sent something invalid");
+                Ok(())
             }
         }
     }
@@ -359,27 +412,20 @@ impl Host {
         })
     }
 
-    fn expire_starting(&mut self) -> io::Result<()> {
+    fn expire(&mut self) -> io::Result<()> {
         let now = Instant::now();
-        for (id, instance) in &mut self.instances {
-            if instance
-                .starting
-                .as_ref()
-                .is_some_and(|s| s.deadline <= now)
-            {
-                eprintln!("hyperfox-host: instance {id} did not start in time");
-                let _ = instance.child.kill();
-            }
-        }
         let expired: Vec<u64> = self
             .instances
             .iter()
-            .filter(|(_, i)| i.starting.as_ref().is_some_and(|s| s.deadline <= now))
+            .filter(|(_, i)| i.deadline().is_some_and(|d| d <= now))
             .map(|(id, _)| *id)
             .collect();
-        expired
-            .into_iter()
-            .try_for_each(|id| self.on_plugin_closed(id))
+        for id in expired {
+            eprintln!("hyperfox-host: instance {id} did not start or stop in time");
+            let _ = self.instances.get_mut(&id).unwrap().child.kill();
+            self.on_plugin_closed(id)?;
+        }
+        Ok(())
     }
 
     fn shut_down(&mut self) {

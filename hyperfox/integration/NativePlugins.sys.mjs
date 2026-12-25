@@ -33,7 +33,9 @@ const SANDBOX_LEVELS = ["none", "partial", "full"];
  * @property {string[]} matches The URL patterns it asks to handle.
  * @property {string[]} permissions What the sandbox lets it use.
  * @property {MatchPatternSet} patterns `matches`, compiled.
- * @property {boolean} running Whether an instance is up.
+ * @property {string} display "tab" or "window".
+ * @property {string} sandbox One of SANDBOX_LEVELS.
+ * @property {boolean} running Whether an instance with a window is up.
  */
 
 /**
@@ -55,7 +57,6 @@ export const NativePlugins = new (class {
   /** @type {Map<string, Plugin>} */
   #plugins = new Map();
   #rejected = [];
-  #sandbox = SANDBOX_LEVELS[0];
   #host = null;
   #hostRestarts = 0;
   #observing = false;
@@ -68,6 +69,13 @@ export const NativePlugins = new (class {
    * @type {Map<number, TabState>}
    */
   #tabs = new Map();
+
+  /**
+   * The views of plugins shown in tabs, and their tabs, by instance id.
+   *
+   * @type {Map<number, {view: PluginView, browser: MozBrowser}>}
+   */
+  #views = new Map();
 
   /** The browserId of the tab each plugin was last opened from. */
   #lastTab = new Map();
@@ -127,7 +135,6 @@ export const NativePlugins = new (class {
     let navigation = this.#tabs.get(browser.browserId)?.navigation;
     return {
       plugin,
-      sandbox: this.#sandbox,
       approved: this.#isApproved(plugin),
       userInitiated: navigation?.url === url && navigation.userInitiated,
     };
@@ -136,8 +143,8 @@ export const NativePlugins = new (class {
   // Remembers that the user accepts the plugin as it is now.
   approve(pluginId) {
     let approved = this.#readApproved();
-    let { matches, permissions } = this.#plugins.get(pluginId);
-    approved[pluginId] = { matches, permissions, sandbox: this.#sandbox };
+    let { matches, permissions, sandbox } = this.#plugins.get(pluginId);
+    approved[pluginId] = { matches, permissions, sandbox };
     Services.prefs.setStringPref(PREF_APPROVED, JSON.stringify(approved));
   }
 
@@ -159,16 +166,40 @@ export const NativePlugins = new (class {
    * @param {string} pluginId
    * @param {string} url
    * @param {MozBrowser} browser The tab the request comes from.
+   * @param {?PluginView} view Where to show a plugin that belongs in a tab.
    */
-  async open(pluginId, url, browser) {
+  async open(pluginId, url, browser, view) {
     let plugin = this.#plugins.get(pluginId);
     if (!plugin || !this.#isApproved(plugin)) {
       throw new Error(`${pluginId} is not available`);
     }
     this.#lastTab.set(pluginId, browser.browserId);
-    await this.#host.activate(pluginId, url);
-    plugin.running = true;
-    this.#notifyChanged();
+    let host = this.#host;
+    let { instanceId, frames } = await host.activate(pluginId, url);
+    if (!frames) {
+      plugin.running = true;
+      this.#notifyChanged();
+    } else if (view.closed) {
+      host.closeInstance(instanceId);
+    } else {
+      this.#views.set(instanceId, { view, browser });
+      view.start(frames, event => host.sendViewEvent(instanceId, event));
+    }
+  }
+
+  /**
+   * Stops the plugin in a view, even if it is still starting.
+   *
+   * @param {PluginView} view
+   */
+  closeView(view) {
+    view.close();
+    for (let [instanceId, entry] of this.#views) {
+      if (entry.view === view) {
+        this.#views.delete(instanceId);
+        this.#host.closeInstance(instanceId);
+      }
+    }
   }
 
   /**
@@ -328,7 +359,7 @@ export const NativePlugins = new (class {
       !!approved &&
       plugin.matches.every(match => approved.matches.includes(match)) &&
       plugin.permissions.every(p => approved.permissions.includes(p)) &&
-      SANDBOX_LEVELS.indexOf(this.#sandbox) >=
+      SANDBOX_LEVELS.indexOf(plugin.sandbox) >=
         SANDBOX_LEVELS.indexOf(approved.sandbox)
     );
   }
@@ -352,6 +383,10 @@ export const NativePlugins = new (class {
     this.#stopObserving();
     this.#host = null;
     this.#plugins = new Map();
+    for (let { view } of this.#views.values()) {
+      view.onExit();
+    }
+    this.#views.clear();
   }
 
   async #startHost() {
@@ -392,7 +427,6 @@ export const NativePlugins = new (class {
     }
     this.#host = host;
     this.#rejected = hello.rejected;
-    this.#sandbox = hello.sandbox;
     this.#plugins = new Map();
     for (let info of hello.plugins) {
       try {
@@ -427,7 +461,16 @@ export const NativePlugins = new (class {
       case "openInBrowser":
         this.#onOpenInBrowser(message);
         break;
+      case "frame":
+        this.#views.get(message.instanceId)?.view.onFrame(message);
+        break;
+      case "cursor":
+        this.#views.get(message.instanceId)?.view.onCursor(message.name);
+        break;
       case "pluginExited": {
+        let shown = this.#views.get(message.instanceId);
+        this.#views.delete(message.instanceId);
+        shown?.view.onExit();
         let plugin = this.#plugins.get(message.pluginId);
         if (plugin) {
           plugin.running = false;
@@ -443,9 +486,16 @@ export const NativePlugins = new (class {
     }
   }
 
-  #onOpenInBrowser({ pluginId, url }) {
+  #onOpenInBrowser({ pluginId, instanceId, url }) {
     let uri = Services.io.newURI(url);
     if (!uri.schemeIs("https") && !uri.schemeIs("http")) {
+      return;
+    }
+    if (this.#plugins.get(pluginId)?.display === "tab") {
+      let shown = this.#views.get(instanceId);
+      if (shown) {
+        this.openWebsite(pluginId, url, shown.browser);
+      }
       return;
     }
     // Replace the page that stands in for the plugin, if it is still there.

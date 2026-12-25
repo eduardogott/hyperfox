@@ -53,8 +53,9 @@ Run it again after changing Rust code under `hyperfox/`. Changes to
 ```
 
 Open `https://example.org/`. The first visit asks for permission; `about:hyperfox`
-lists the plugins. `https://hoppscotch.io/` opens the HTTP client. On Linux the demo plugin also needs `libxkbcommon-x11-0`, which it
-loads at run time.
+lists the plugins. `https://hoppscotch.io/` opens the HTTP client in a window, and
+`https://example.org/` the demo in the tab. In X11 sessions the HTTP client also needs
+`libxkbcommon-x11-0`, which it loads at run time.
 
 ## Packaging for Linux
 

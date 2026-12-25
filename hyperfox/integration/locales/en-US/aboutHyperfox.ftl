@@ -22,6 +22,9 @@ hyperfox-network-blocked = It can’t use the network.
 hyperfox-running-heading = Open in { $name }
 hyperfox-running-note = This address is shown in a separate { $name } window.
 
+hyperfox-stopped-heading = { $name } has stopped
+hyperfox-stopped-note = You can open it again or go to the website.
+
 hyperfox-ready-heading = Open { $host } in { $name }
 hyperfox-ready-note = { $name } is not running.
 

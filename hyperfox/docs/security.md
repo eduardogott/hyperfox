@@ -8,8 +8,8 @@ approved, or wants more permissions.
 
 | Level | When | Plugins can |
 | --- | --- | --- |
-| Full | Linux with Landlock (5.13 or newer), Wayland session | Do only what [Sandbox on Linux](#sandbox-on-linux) lists |
-| Partial | The same in an X11 session | Also read the keyboard and control other windows, which X11 allows any program to do. That is enough to escape |
+| Full | Linux with Landlock (5.13 or newer): plugins shown in a tab, and all plugins in a Wayland session | Do only what [Sandbox on Linux](#sandbox-on-linux) lists |
+| Partial | Plugins with their own windows in an X11 session | Also read the keyboard and control other windows, which X11 allows any program to do. That is enough to escape |
 | None | Other systems, and Linux without Landlock | Do anything the user's account can. **Only install plugins whose code you trust** |
 
 What does hold:
@@ -34,6 +34,8 @@ What doesn't:
   can choose that address. Plugins must treat addresses as untrusted input.
 - An unapproved plugin isn't started, but any other program running as the user can
   change the approvals in the profile, or the browser itself.
+- A plugin shown in a tab can draw anything there, including imitations of websites or
+  of the browser. The bar above it, with its name, is the browser's.
 - A plugin can bring the browser to the front by calling `openInBrowser`.
 - Plugin packages aren't signed.
 - The HTTP client stores the requests a user saves unencrypted, including credentials
@@ -62,7 +64,7 @@ Bubblewrap would, and Ubuntu restricts the user namespaces it depends on.
 | Everything else in the file system, including `/tmp` and the user's files | None |
 | Network | With the `network` permission: IPv4 and IPv6, any address, including the local network and this computer |
 | Other processes | No tracing, reading memory or environment, or shared memory. No signals on Linux 6.12 or newer |
-| Display | Under Wayland, the host opens the connection and hands it over |
+| Display | None for plugins shown in a tab. Otherwise, under Wayland, the host opens the connection and hands it over |
 | D-Bus, systemd, sockets of other programs | None: Unix sockets can't be created. In X11 sessions they can, because X11 needs them |
 
 `native-host/tests/probe.py` tries to get around this in 18 ways. The tests check that
@@ -74,7 +76,8 @@ Known gaps:
   dates from a plugin that guesses the path.
 - **Wayland compositors** decide what clients may do. Some, mostly those based on
   wlroots, let any client take screenshots or type into other windows.
-- **The clipboard** can't be withheld. Wayland gives it to the focused window.
+- **The clipboard** can't be withheld from plugins with windows. Wayland gives it to the
+  focused one. Plugins in a tab only get what the user pastes.
 - **Resources.** A plugin can use up memory, CPU and disk space.
 - **Network** is all or nothing. It isn't limited to the plugin's sites.
 - **The kernel** remains exposed: system calls are allowed unless listed, because each

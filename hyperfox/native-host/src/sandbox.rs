@@ -13,10 +13,14 @@ use std::process::Command;
 
 use hyperfox_plugin_sdk::protocol::Sandbox;
 
-pub const LAUNCH_FLAG: &str = "--launch-sandboxed";
+use crate::frames::FrameMemory;
+
+pub const LAUNCH_FLAG: &str = "--launch";
 
 pub struct Policy<'a> {
     pub sandbox: Sandbox,
+    /// Set for plugins shown in a tab, which never get to the display.
+    pub frames: Option<&'a FrameMemory>,
     pub executable: &'a Path,
     pub directory: &'a Path,
     pub data_dir: &'a Path,
@@ -24,16 +28,15 @@ pub struct Policy<'a> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn detect() -> Sandbox {
+pub fn detect(_: hyperfox_plugin_sdk::protocol::Display) -> Sandbox {
     Sandbox::None
 }
 
 /// Returns the command that starts the plugin, without environment or stdio.
 pub fn command(policy: &Policy) -> std::io::Result<Command> {
     #[cfg(target_os = "linux")]
-    if policy.sandbox != Sandbox::None {
-        return linux::command(policy);
-    }
+    return linux::command(policy);
+    #[cfg(not(target_os = "linux"))]
     Ok(Command::new(policy.executable))
 }
 
@@ -54,7 +57,7 @@ mod linux {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use hyperfox_plugin_sdk::protocol::Sandbox;
+    use hyperfox_plugin_sdk::protocol::{Display, Sandbox, FRAMES_FD};
     use landlock::{
         path_beneath_rules, Access, AccessFs, BitFlags, Ruleset, RulesetAttr, RulesetCreatedAttr,
         RulesetStatus, Scope, ABI,
@@ -139,8 +142,8 @@ mod linux {
 
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-    /// Returns how well this system can isolate plugins.
-    pub fn detect() -> Sandbox {
+    /// Returns how well this system can isolate a plugin.
+    pub fn detect(display: Display) -> Sandbox {
         const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
         // SAFETY: with this flag the kernel only returns a number.
         let abi = unsafe {
@@ -153,7 +156,7 @@ mod linux {
         };
         if abi < 1 {
             Sandbox::None
-        } else if is_set("DISPLAY") && !is_set("WAYLAND_DISPLAY") {
+        } else if display == Display::Window && is_set("DISPLAY") && !is_set("WAYLAND_DISPLAY") {
             // X11 lets every client read the keyboard and drive other windows.
             Sandbox::Partial
         } else {
@@ -170,21 +173,32 @@ mod linux {
         command
             .arg(LAUNCH_FLAG)
             .arg(match policy.sandbox {
-                Sandbox::Partial => "x11",
-                _ => "full",
+                Sandbox::None => "none",
+                Sandbox::Partial => "partial",
+                Sandbox::Full => "full",
             })
             .arg(if policy.network { "network" } else { "offline" })
+            .arg(match policy.frames {
+                Some(frames) => frames.fd().to_string(),
+                None => "window".into(),
+            })
             .args([policy.directory, policy.data_dir, policy.executable]);
         Ok(command)
     }
 
     /// Becomes the plugin. Only returns if that fails.
     pub fn launch(args: Vec<OsString>) -> Result<()> {
-        let [display, network, directory, data_dir, executable] = args.as_slice() else {
+        let [sandbox, network, display, directory, data_dir, executable] = args.as_slice() else {
             return Err("wrong arguments".into());
         };
         close_inherited_descriptors()?;
-        let x11 = display == "x11";
+        if display != "window" {
+            pass_frames(display.to_str().ok_or("wrong descriptor")?.parse()?)?;
+        }
+        if sandbox == "none" {
+            return Err(Command::new(executable).exec().into());
+        }
+        let x11 = sandbox == "partial";
         let network = network == "network";
         let data_dir = Path::new(data_dir);
 
@@ -210,7 +224,7 @@ mod linux {
                 command.env("XAUTHORITY", &cookie);
                 readable.push(cookie);
             }
-        } else if is_set("WAYLAND_DISPLAY") {
+        } else if display == "window" && is_set("WAYLAND_DISPLAY") {
             // Handing over the connection means that the plugin never needs to
             // create Unix sockets, which also lead to D-Bus and systemd.
             let socket = connect_to_wayland()?;
@@ -241,6 +255,21 @@ mod linux {
             )
         };
         if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn pass_frames(fd: libc::c_int) -> io::Result<()> {
+        // SAFETY: nothing uses the target yet: `launch` only opens files later.
+        let result = unsafe {
+            if fd == FRAMES_FD {
+                libc::fcntl(fd, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(fd, FRAMES_FD)
+            }
+        };
+        if result < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

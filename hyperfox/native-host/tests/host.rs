@@ -142,6 +142,7 @@ fn activated(request_id: u64, instance_id: u64) -> HostToBrowser {
     HostToBrowser::Activated {
         request_id,
         instance_id,
+        frames: None,
     }
 }
 
@@ -306,6 +307,87 @@ fn unresponsive_plugin_is_killed_at_shutdown() {
 }
 
 #[test]
+fn instance_that_ignores_closing_is_killed() {
+    let mut host = Fixture::new("send({'type': 'ready'})\ntime.sleep(60)", "");
+    host.activate(1, "https://example.org/a");
+    assert_eq!(host.receive(), activated(1, 1));
+    host.send(BrowserToHost::CloseInstance { instance_id: 1 });
+    // A new request doesn't go to the instance that is about to exit.
+    host.activate(2, "https://example.org/b");
+    assert_eq!(host.receive(), activated(2, 2));
+    assert_eq!(
+        host.receive(),
+        HostToBrowser::PluginExited {
+            plugin_id: ID.into(),
+            instance_id: 1,
+            clean: false,
+        }
+    );
+    host.send(BrowserToHost::CloseInstance { instance_id: 2 });
+    host.disconnect();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_plugin_exchanges_frames_and_events() {
+    use hyperfox_plugin_sdk::protocol::{Frame, ViewEvent, FRAME_SLOT_LEN};
+    use std::os::unix::fs::FileExt;
+
+    let script = r#"
+send({"type": "ready"})
+event = read()["event"]
+os.pwrite(3, b"PIXELS", 4096 * 4096 * 4)
+send({"type": "frame", "slot": 9, "width": 1, "height": 1})
+send({"type": "frame", "slot": 0, "width": 5000, "height": 1})
+send({"type": "frame", "slot": 1, "width": event["width"], "height": event["height"]})
+try:
+    os.ftruncate(3, 0)
+    sys.exit(1)
+except PermissionError:
+    pass
+assert "DISPLAY" not in os.environ
+read()
+"#;
+    // Without a window, the display server can't weaken the sandbox.
+    let mut host = Fixture::with_env(
+        script,
+        "[behavior]\ndisplay = \"tab\"",
+        &[("DISPLAY", ":77")],
+    );
+    host.activate(1, "https://example.org/a");
+    let HostToBrowser::Activated {
+        frames: Some(path), ..
+    } = host.receive()
+    else {
+        panic!("no shared memory");
+    };
+    host.send(BrowserToHost::View {
+        instance_id: 1,
+        event: ViewEvent::Resize {
+            width: 30,
+            height: 20,
+            scale: 1.0,
+        },
+    });
+    assert_eq!(
+        host.receive(),
+        HostToBrowser::Frame {
+            instance_id: 1,
+            frame: Frame {
+                slot: 1,
+                width: 30,
+                height: 20,
+            },
+        }
+    );
+    let mut pixels = [0; 6];
+    let memory = fs::File::open(path).unwrap();
+    memory.read_exact_at(&mut pixels, FRAME_SLOT_LEN).unwrap();
+    assert_eq!(&pixels, b"PIXELS");
+    host.disconnect();
+}
+
+#[test]
 fn malformed_browser_message_ends_the_session() {
     let mut host = Fixture::new(ECHO, "");
     use std::io::Write;
@@ -390,7 +472,7 @@ send({{"type": "openInBrowser", "url": "https://example.org/" + result}})
                 protocol_version: PROTOCOL_VERSION,
             });
             match host.receive() {
-                HostToBrowser::Hello { sandbox, .. } => assert_eq!(sandbox, level),
+                HostToBrowser::Hello { plugins, .. } => assert_eq!(plugins[0].sandbox, level),
                 other => panic!("unexpected {other:?}"),
             }
             host.activate(1, "https://example.org/a");

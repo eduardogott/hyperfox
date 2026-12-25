@@ -21,7 +21,13 @@ pub const MAX_MESSAGE_LEN: usize = 1024 * 1024;
 )]
 pub enum HostToPlugin {
     Initialize(Initialize),
-    OpenUrl { url: String },
+    OpenUrl {
+        url: String,
+    },
+    /// Only for plugins shown in a tab.
+    View {
+        event: ViewEvent,
+    },
     Shutdown,
 }
 
@@ -45,7 +51,99 @@ pub struct Initialize {
 )]
 pub enum PluginToHost {
     Ready,
-    OpenInBrowser { url: String },
+    OpenInBrowser {
+        url: String,
+    },
+    /// A finished picture in the shared memory. See [`ViewEvent::FrameShown`].
+    Frame(Frame),
+    /// A CSS cursor name.
+    Cursor {
+        name: String,
+    },
+}
+
+/// File descriptor of the shared memory in plugins shown in a tab.
+pub const FRAMES_FD: i32 = 3;
+pub const MAX_VIEW_SIZE: u32 = 4096;
+pub const FRAME_SLOTS: u32 = 2;
+/// Distance between the slots of the shared memory, in bytes.
+pub const FRAME_SLOT_LEN: u64 = MAX_VIEW_SIZE as u64 * MAX_VIEW_SIZE as u64 * 4;
+
+/// The slot starts with `height` rows of `width` RGBA pixels.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    pub slot: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Frame {
+    pub fn is_valid(&self) -> bool {
+        let sizes = 1..=MAX_VIEW_SIZE;
+        self.slot < FRAME_SLOTS && sizes.contains(&self.width) && sizes.contains(&self.height)
+    }
+}
+
+/// What happens to the part of a tab that shows a plugin. Positions and sizes
+/// are in physical pixels.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ViewEvent {
+    /// Always first. The plugin has to answer with a frame.
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f64,
+    },
+    /// The last frame was shown, and the plugin may send another.
+    FrameShown,
+    Focus {
+        focused: bool,
+    },
+    PointerMove {
+        x: f64,
+        y: f64,
+    },
+    PointerLeave,
+    PointerButton {
+        x: f64,
+        y: f64,
+        button: PointerButton,
+        pressed: bool,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+    },
+    /// `key` is the DOM's `KeyboardEvent.key`. Don't insert text because of it:
+    /// that comes as `Text`, after input methods and dead keys.
+    Key {
+        key: String,
+        pressed: bool,
+        repeat: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        meta: bool,
+    },
+    Text {
+        text: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PointerButton {
+    Primary,
+    Middle,
+    Secondary,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -66,6 +164,13 @@ pub enum BrowserToHost {
     Close {
         plugin_id: String,
     },
+    CloseInstance {
+        instance_id: u64,
+    },
+    View {
+        instance_id: u64,
+        event: ViewEvent,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -78,13 +183,15 @@ pub enum HostToBrowser {
     Hello {
         protocol_version: u32,
         host_version: String,
-        sandbox: Sandbox,
         plugins: Vec<PluginInfo>,
         rejected: Vec<RejectedPlugin>,
     },
     Activated {
         request_id: u64,
         instance_id: u64,
+        /// Path of the shared memory, for a plugin shown in a tab.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frames: Option<String>,
     },
     ActivateFailed {
         request_id: u64,
@@ -92,7 +199,17 @@ pub enum HostToBrowser {
     },
     OpenInBrowser {
         plugin_id: String,
+        instance_id: u64,
         url: String,
+    },
+    Frame {
+        instance_id: u64,
+        #[serde(flatten)]
+        frame: Frame,
+    },
+    Cursor {
+        instance_id: u64,
+        name: String,
     },
     PluginExited {
         plugin_id: String,
@@ -112,6 +229,19 @@ pub struct PluginInfo {
     pub matches: Vec<String>,
     /// Those the plugin asks for and the host can grant.
     pub permissions: Vec<Permission>,
+    pub display: Display,
+    pub sandbox: Sandbox,
+}
+
+/// Where a plugin's interface appears.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Display {
+    /// Windows of its own.
+    #[default]
+    Window,
+    /// The tab the address was opened in, which gets an instance to itself.
+    Tab,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -126,7 +256,7 @@ pub enum Permission {
     Notifications,
 }
 
-/// How well plugins are isolated on this system.
+/// How well a plugin is isolated on this system.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Sandbox {

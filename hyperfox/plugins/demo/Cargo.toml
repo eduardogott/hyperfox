@@ -10,5 +10,3 @@ publish.workspace = true
 [dependencies]
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
 hyperfox-plugin-sdk.workspace = true
-softbuffer = "0.4"
-winit = "0.30"
