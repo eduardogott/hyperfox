@@ -98,6 +98,24 @@ pref(
   "browser.newtabpage.activity-stream.widgets.system.weather.enabled",
   false
 );
+// Widgets whose contents are web pages from Mozilla and its partners.
+pref(
+  "browser.newtabpage.activity-stream.widgets.system.crossword.enabled",
+  false
+);
+pref(
+  "browser.newtabpage.activity-stream.widgets.system.horoscopes.enabled",
+  false
+);
+pref(
+  "browser.newtabpage.activity-stream.widgets.system.solitaire.enabled",
+  false
+);
+pref("browser.newtabpage.activity-stream.widgets.system.travel.enabled", false);
+pref(
+  "browser.newtabpage.activity-stream.widgets.system.wrexhamAFC.enabled",
+  false
+);
 pref("browser.urlbar.suggest.trending", false);
 pref("browser.urlbar.trending.featureGate", false);
 

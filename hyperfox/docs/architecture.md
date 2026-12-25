@@ -86,6 +86,9 @@ All **[V]**.
 | Hook in `DocumentLoadListener::Open` | Cleanest in principle, and Android already has one there (`OnLoadRequest`), but it means patching Necko |
 | WebExtension `webRequest` | Works, but is an extension with extra indirection |
 
+HTTPS-First treats a cancelled upgrade as a failure and retries over plain HTTP, so
+the router clears the upgrade marker on the request first **[V, tested]**.
+
 Known gaps: a DNS lookup or speculative connection to the site can still happen
 before the observer runs **[V, source]**. A navigation served from a speculation
 rules prefetch may not open a new channel, in which case the website loads **[U]**.
@@ -217,8 +220,21 @@ Smallest set of changes: two upstream files edited (three lines), one directory 
 | Failure falls back to the website | `browser_plugin_failure.js` |
 | Telemetry and crash uploads off | `browser_privacy_defaults.js`, [privacy-telemetry.md](privacy-telemetry.md) |
 
-## 9. Limitations and open questions
+## 9. Measurements
 
+One machine (4 cores, Linux, virtual display), release build of the Rust code. The
+demo plugin does almost nothing, so this shows the platform's overhead and says
+nothing about replacing a real web application.
+
+| | Proportional memory | Private dirty memory | Binary |
+| --- | --- | --- | --- |
+| Host, idle | 0.8 MB | 0.3 MB | 1.1 MB |
+| Demo plugin, window open | 4.4 MB | 1.2 MB | 2.9 MB |
+
+## 10. Limitations and open questions
+
+- **Packaging.** `mach package` doesn't include the preferences file, host or plugins
+  yet, so only a build run from its object directory works.
 - **Startup window.** Addresses opened before the host has answered go to the
   website. Caching the plugin list in the profile would fix it.
 - **Address bar.** It shows `about:hyperfox?…` instead of the original address.
