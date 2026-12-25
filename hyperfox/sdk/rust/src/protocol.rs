@@ -21,13 +21,7 @@ pub const MAX_MESSAGE_LEN: usize = 1024 * 1024;
 )]
 pub enum HostToPlugin {
     Initialize(Initialize),
-    OpenUrl {
-        url: String,
-    },
-    /// Only for plugins shown in a tab.
-    View {
-        event: ViewEvent,
-    },
+    View { event: ViewEvent },
     Shutdown,
 }
 
@@ -41,6 +35,9 @@ pub struct Initialize {
     pub data_dir: String,
     /// The address the user navigated to.
     pub url: String,
+    /// The shared memory for pictures, which the plugin inherits: a file
+    /// descriptor, or the handle of a file mapping on Windows.
+    pub frames: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -60,10 +57,15 @@ pub enum PluginToHost {
     Cursor {
         name: String,
     },
+    /// Puts text on the clipboard, shortly after the user did something in the
+    /// plugin. Long text takes several messages.
+    Copy {
+        text: String,
+        /// Whether this is the last message for this text.
+        done: bool,
+    },
 }
 
-/// File descriptor of the shared memory in plugins shown in a tab.
-pub const FRAMES_FD: i32 = 3;
 pub const MAX_VIEW_SIZE: u32 = 4096;
 pub const FRAME_SLOTS: u32 = 2;
 /// Distance between the slots of the shared memory, in bytes.
@@ -85,7 +87,7 @@ impl Frame {
     }
 }
 
-/// What happens to the part of a tab that shows a plugin. Positions and sizes
+/// What happens to the part of the tab that shows the plugin. Positions and sizes
 /// are in physical pixels.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
@@ -94,7 +96,11 @@ impl Frame {
     rename_all_fields = "camelCase"
 )]
 pub enum ViewEvent {
-    /// Always first. The plugin has to answer with a frame.
+    /// The browser's colors. Comes before the first `Resize`.
+    Theme {
+        dark: bool,
+    },
+    /// Comes before everything but `Theme`. The plugin has to answer with a frame.
     Resize {
         width: u32,
         height: u32,
@@ -134,6 +140,13 @@ pub enum ViewEvent {
         meta: bool,
     },
     Text {
+        text: String,
+    },
+    /// The user wants to copy or cut what is selected. Answer with `Copy`.
+    Copy,
+    Cut,
+    /// Long text arrives in several events.
+    Paste {
         text: String,
     },
 }
@@ -189,9 +202,9 @@ pub enum HostToBrowser {
     Activated {
         request_id: u64,
         instance_id: u64,
-        /// Path of the shared memory, for a plugin shown in a tab.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        frames: Option<String>,
+        /// The shared memory: the path of a file, or the name of a file mapping
+        /// on Windows.
+        frames: String,
     },
     ActivateFailed {
         request_id: u64,
@@ -211,6 +224,11 @@ pub enum HostToBrowser {
         instance_id: u64,
         name: String,
     },
+    Copy {
+        instance_id: u64,
+        text: String,
+        done: bool,
+    },
     PluginExited {
         plugin_id: String,
         instance_id: u64,
@@ -229,19 +247,7 @@ pub struct PluginInfo {
     pub matches: Vec<String>,
     /// Those the plugin asks for and the host can grant.
     pub permissions: Vec<Permission>,
-    pub display: Display,
     pub sandbox: Sandbox,
-}
-
-/// Where a plugin's interface appears.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Display {
-    /// Windows of its own.
-    #[default]
-    Window,
-    /// The tab the address was opened in, which gets an instance to itself.
-    Tab,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -261,8 +267,6 @@ pub enum Permission {
 #[serde(rename_all = "camelCase")]
 pub enum Sandbox {
     None,
-    /// The display server still lets plugins observe and control other windows.
-    Partial,
     Full,
 }
 
@@ -320,8 +324,8 @@ mod tests {
 
     #[test]
     fn round_trip_and_clean_eof() {
-        let message = HostToPlugin::OpenUrl {
-            url: "https://example.org/é".into(),
+        let message = HostToPlugin::View {
+            event: ViewEvent::Text { text: "é".into() },
         };
         let mut buffer = Vec::new();
         write_message(&mut buffer, &message).unwrap();

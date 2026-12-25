@@ -7,45 +7,23 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use hyperfox_plugin_sdk::protocol::{
-    read_message, write_message, BrowserToHost, Display, HostToBrowser, HostToPlugin, Initialize,
+    read_message, write_message, BrowserToHost, HostToBrowser, HostToPlugin, Initialize,
     Permission, PluginToHost, RejectedPlugin, PROTOCOL_VERSION,
 };
 use url::Url;
 
 use crate::frames::FrameMemory;
 use crate::manifest::{Plugin, MANIFEST_NAME};
-use crate::sandbox::{self, Policy};
+use crate::sandbox::{self, Policy, Process};
 
 const EXIT_GRACE: Duration = Duration::from_millis(250);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const PLUGIN_QUEUE_LEN: usize = 256;
-
-/// Everything else in the browser's environment is withheld from plugins. The
-/// sandbox withholds more.
-const FORWARDED_ENV: &[&str] = &[
-    "DBUS_SESSION_BUS_ADDRESS",
-    "DISPLAY",
-    "HOME",
-    "LANG",
-    "LOGNAME",
-    "PATH",
-    "SYSTEMROOT",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "TZ",
-    "USER",
-    "USERPROFILE",
-    "WAYLAND_DISPLAY",
-    "XAUTHORITY",
-];
-const FORWARDED_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
 
 pub struct Config {
     pub plugin_dirs: Vec<PathBuf>,
@@ -62,14 +40,13 @@ enum Event {
 
 struct Instance {
     plugin_id: String,
-    child: Child,
+    process: Process,
     queue: SyncSender<HostToPlugin>,
     /// Set until the plugin reports that it is ready.
     starting: Option<Starting>,
     /// Set once the plugin was asked to exit.
     closing: Option<Instant>,
-    /// Set for plugins shown in a tab.
-    frames: Option<FrameMemory>,
+    frames: FrameMemory,
 }
 
 impl Instance {
@@ -87,7 +64,7 @@ impl Instance {
 
 struct Starting {
     deadline: Instant,
-    requests: Vec<u64>,
+    request_id: u64,
 }
 
 pub struct Host {
@@ -190,13 +167,8 @@ impl Host {
                 request_id,
                 plugin_id,
                 url,
-            } => match self.activate(request_id, &plugin_id, url) {
-                Ok(Some(instance_id)) => self.send(HostToBrowser::Activated {
-                    request_id,
-                    instance_id,
-                    frames: None,
-                }),
-                Ok(None) => Ok(()),
+            } => match self.launch(request_id, &plugin_id, url) {
+                Ok(()) => Ok(()),
                 Err(message) => self.send(HostToBrowser::ActivateFailed {
                     request_id,
                     message,
@@ -226,70 +198,32 @@ impl Host {
         }
     }
 
-    /// Returns the instance that took the address, or `None` when the reply has
-    /// to wait for a starting instance.
-    fn activate(
-        &mut self,
-        request_id: u64,
-        plugin_id: &str,
-        url: String,
-    ) -> Result<Option<u64>, String> {
+    fn launch(&mut self, request_id: u64, plugin_id: &str, url: String) -> Result<(), String> {
         let plugin = self.plugins.get(plugin_id).ok_or("unknown plugin")?;
         if !is_web_url(&url) {
             return Err("invalid address".into());
         }
-        if !plugin.multiple_instances && plugin.info.display == Display::Window {
-            if let Some((id, instance)) = self
-                .instances
-                .iter_mut()
-                .find(|(_, i)| i.plugin_id == plugin_id && i.closing.is_none())
-            {
-                instance
-                    .queue
-                    .try_send(HostToPlugin::OpenUrl { url })
-                    .map_err(|_| "plugin is not responding")?;
-                return Ok(match &mut instance.starting {
-                    Some(starting) => {
-                        starting.requests.push(request_id);
-                        None
-                    }
-                    None => Some(*id),
-                });
-            }
-        }
-        self.launch(request_id, plugin_id, url)
-            .map_err(|e| format!("cannot start plugin: {e}"))?;
-        Ok(None)
-    }
-
-    fn launch(&mut self, request_id: u64, plugin_id: &str, url: String) -> io::Result<()> {
-        let plugin = &self.plugins[plugin_id];
         let data_dir = self.config.data_dir.join(plugin_id);
-        std::fs::create_dir_all(&data_dir)?;
-
-        let frames = match plugin.info.display {
-            Display::Tab => Some(FrameMemory::new()?),
-            Display::Window => None,
+        let start = || {
+            std::fs::create_dir_all(&data_dir)?;
+            let frames = FrameMemory::new()?;
+            let started = sandbox::spawn(&Policy {
+                plugin_id,
+                sandbox: plugin.info.sandbox,
+                frames: &frames,
+                executable: &plugin.executable,
+                directory: &plugin.directory,
+                data_dir: &data_dir,
+                network: plugin.info.permissions.contains(&Permission::Network),
+            })?;
+            io::Result::Ok((frames, started))
         };
-        let mut child = sandbox::command(&Policy {
-            sandbox: plugin.info.sandbox,
-            frames: frames.as_ref(),
-            executable: &plugin.executable,
-            directory: &plugin.directory,
-            data_dir: &data_dir,
-            network: plugin.info.permissions.contains(&Permission::Network),
-        })?
-        .current_dir(&plugin.directory)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(name, _)| is_forwarded_env(&name.to_string_lossy())))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+        let (frames, (process, mut stdin, mut stdout)) =
+            start().map_err(|e| format!("cannot start plugin: {e}"))?;
 
         let id = self.next_instance_id;
         self.next_instance_id += 1;
 
-        let mut stdin = child.stdin.take().unwrap();
         let (queue, outgoing) = mpsc::sync_channel::<HostToPlugin>(PLUGIN_QUEUE_LEN);
         thread::spawn(move || {
             for message in outgoing {
@@ -299,7 +233,6 @@ impl Host {
             }
         });
 
-        let mut stdout = child.stdout.take().unwrap();
         let events = self.events.clone();
         thread::spawn(move || {
             loop {
@@ -327,16 +260,17 @@ impl Host {
             instance_id: id,
             data_dir: data_dir.to_string_lossy().into_owned(),
             url,
+            frames: sandbox::frames_for_plugin(&frames),
         }));
         self.instances.insert(
             id,
             Instance {
                 plugin_id: plugin_id.into(),
-                child,
+                process,
                 queue,
                 starting: Some(Starting {
                     deadline: Instant::now() + self.config.startup_timeout,
-                    requests: vec![request_id],
+                    request_id,
                 }),
                 closing: None,
                 frames,
@@ -351,16 +285,15 @@ impl Host {
         };
         match message {
             PluginToHost::Ready => {
-                let requests = instance.starting.take().map(|s| s.requests);
-                let frames = instance.frames.as_ref().map(FrameMemory::path);
-                for request_id in requests.unwrap_or_default() {
-                    self.send(HostToBrowser::Activated {
-                        request_id,
-                        instance_id: id,
-                        frames: frames.clone(),
-                    })?;
-                }
-                Ok(())
+                let Some(Starting { request_id, .. }) = instance.starting.take() else {
+                    return Ok(());
+                };
+                let frames = instance.frames.name();
+                self.send(HostToBrowser::Activated {
+                    request_id,
+                    instance_id: id,
+                    frames,
+                })
             }
             PluginToHost::OpenInBrowser { url } => {
                 if !is_web_url(&url) {
@@ -374,19 +307,23 @@ impl Host {
                     url,
                 })
             }
-            PluginToHost::Frame(frame) if instance.frames.is_some() && frame.is_valid() => self
-                .send(HostToBrowser::Frame {
+            PluginToHost::Frame(frame) if instance.frames.holds(&frame) => {
+                self.send(HostToBrowser::Frame {
                     instance_id: id,
                     frame,
-                }),
-            PluginToHost::Cursor { name } if instance.frames.is_some() => {
-                self.send(HostToBrowser::Cursor {
-                    instance_id: id,
-                    name,
                 })
             }
-            PluginToHost::Frame(_) | PluginToHost::Cursor { .. } => {
-                eprintln!("hyperfox-host: instance {id} sent something invalid");
+            PluginToHost::Cursor { name } => self.send(HostToBrowser::Cursor {
+                instance_id: id,
+                name,
+            }),
+            PluginToHost::Copy { text, done } => self.send(HostToBrowser::Copy {
+                instance_id: id,
+                text,
+                done,
+            }),
+            PluginToHost::Frame(_) => {
+                eprintln!("hyperfox-host: instance {id} sent an invalid frame");
                 Ok(())
             }
         }
@@ -396,14 +333,12 @@ impl Host {
         let Some(mut instance) = self.instances.remove(&id) else {
             return Ok(());
         };
-        let clean = reap(&mut instance.child, EXIT_GRACE);
-        if let Some(starting) = instance.starting {
-            for request_id in starting.requests {
-                self.send(HostToBrowser::ActivateFailed {
-                    request_id,
-                    message: "plugin exited while starting".into(),
-                })?;
-            }
+        let clean = reap(&mut instance.process, EXIT_GRACE);
+        if let Some(Starting { request_id, .. }) = instance.starting {
+            self.send(HostToBrowser::ActivateFailed {
+                request_id,
+                message: "plugin exited while starting".into(),
+            })?;
         }
         self.send(HostToBrowser::PluginExited {
             plugin_id: instance.plugin_id,
@@ -422,23 +357,23 @@ impl Host {
             .collect();
         for id in expired {
             eprintln!("hyperfox-host: instance {id} did not start or stop in time");
-            let _ = self.instances.get_mut(&id).unwrap().child.kill();
+            self.instances.get_mut(&id).unwrap().process.kill();
             self.on_plugin_closed(id)?;
         }
         Ok(())
     }
 
     fn shut_down(&mut self) {
-        let mut children = Vec::new();
+        let mut processes = Vec::new();
         for (_, instance) in std::mem::take(&mut self.instances) {
             // Dropping the queue afterwards closes the plugin's stdin.
             let _ = instance.queue.try_send(HostToPlugin::Shutdown);
-            children.push(instance.child);
+            processes.push(instance.process);
         }
         let deadline = Instant::now() + SHUTDOWN_GRACE;
-        for mut child in children {
+        for mut process in processes {
             reap(
-                &mut child,
+                &mut process,
                 deadline.saturating_duration_since(Instant::now()),
             );
         }
@@ -447,15 +382,14 @@ impl Host {
 
 /// Waits up to `grace` for the process to exit, then kills it. Returns whether
 /// it exited successfully by itself.
-fn reap(child: &mut Child, grace: Duration) -> bool {
+fn reap(process: &mut Process, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+        match process.try_wait() {
+            Ok(Some(succeeded)) => return succeeded,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                process.kill();
                 return false;
             }
         }
@@ -496,9 +430,4 @@ fn discover(plugin_dirs: &[PathBuf]) -> (BTreeMap<String, Plugin>, Vec<RejectedP
 
 fn is_web_url(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
-}
-
-fn is_forwarded_env(name: &str) -> bool {
-    FORWARDED_ENV.iter().any(|n| name.eq_ignore_ascii_case(n))
-        || FORWARDED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
 }

@@ -1,0 +1,31 @@
+# Optimised Windows x86_64 build for packaging, cross-compiled on Linux.
+# See hyperfox/docs/building.md.
+
+. "$topsrcdir/hyperfox/config/mozconfig.common"
+
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-hyperfox-windows
+
+ac_add_options --target=x86_64-pc-windows-msvc
+ac_add_options --disable-bootstrap
+ac_add_options --enable-release
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --with-ccache=ccache
+ac_add_options --with-wasi-sysroot=/usr
+
+# Upstream's service that reports the default browser to Mozilla.
+ac_add_options --disable-default-browser-agent
+
+# Made by hyperfox/scripts/fetch-windows-sdk.sh.
+export WINSYSROOT="${WINSYSROOT:-$topsrcdir/../hyperfox-windows-sdk}"
+export MOZ_WINDOWS_APP_SDK_DIR="$WINSYSROOT/WindowsAppSDK"
+export MOZ_WINDOWS_RS_DIR="$WINSYSROOT/windows-rs"
+
+# The full path makes bindgen use the same version.
+llvm=/usr/lib/llvm-20/bin
+export CC=$llvm/clang-cl
+export CXX=$llvm/clang-cl
+export HOST_CC=$llvm/clang
+export HOST_CXX=$llvm/clang++

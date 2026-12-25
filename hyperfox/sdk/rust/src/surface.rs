@@ -2,17 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-use std::fs::File;
 use std::io;
-use std::os::fd::FromRawFd;
-use std::os::unix::fs::FileExt;
 
-use crate::protocol::{Frame, FRAMES_FD, FRAME_SLOTS, FRAME_SLOT_LEN};
+use crate::protocol::{Frame, FRAME_SLOTS, FRAME_SLOT_LEN};
 use crate::Session;
 
-/// The pictures of a plugin shown in a tab.
+/// The part of the tab that shows the plugin.
 pub struct Surface {
-    memory: File,
+    memory: Memory,
     slot: u32,
     waiting: bool,
 }
@@ -20,14 +17,13 @@ pub struct Surface {
 impl Surface {
     /// # Safety
     ///
-    /// Only call this once, in a plugin whose manifest has `display = "tab"`.
-    /// Otherwise the descriptor may belong to something else.
-    pub unsafe fn from_host() -> Self {
-        Self {
-            memory: File::from_raw_fd(FRAMES_FD),
+    /// Only call this once.
+    pub unsafe fn new(session: &Session) -> io::Result<Self> {
+        Ok(Self {
+            memory: Memory::from_host(session.init().frames)?,
             slot: 0,
             waiting: false,
-        }
+        })
     }
 
     /// Whether the browser is ready for another frame. It isn't while the tab is
@@ -41,7 +37,8 @@ impl Surface {
         self.waiting = false;
     }
 
-    /// Shows a picture made of RGBA pixels. Transparency is ignored.
+    /// Shows a picture made of RGBA pixels. Transparency is ignored. It must not
+    /// be larger than the last [`Resize`](crate::protocol::ViewEvent::Resize).
     pub fn present(
         &mut self,
         session: &Session,
@@ -61,10 +58,61 @@ impl Surface {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.memory
-            .write_all_at(pixels, u64::from(self.slot) * FRAME_SLOT_LEN)?;
+            .write(pixels, u64::from(self.slot) * FRAME_SLOT_LEN)?;
         session.send_frame(frame)?;
         self.slot = (self.slot + 1) % FRAME_SLOTS;
         self.waiting = true;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+struct Memory(std::fs::File);
+
+#[cfg(unix)]
+impl Memory {
+    unsafe fn from_host(fd: u64) -> io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        let fd = fd.try_into().map_err(io::Error::other)?;
+        Ok(Self(std::fs::File::from_raw_fd(fd)))
+    }
+
+    fn write(&self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        self.0.write_all_at(bytes, offset)
+    }
+}
+
+/// The start of the mapping, which lasts as long as the process.
+#[cfg(windows)]
+struct Memory(*mut u8);
+
+// SAFETY: only `write` uses the pointer, and it is valid in every thread.
+#[cfg(windows)]
+unsafe impl Send for Memory {}
+
+#[cfg(windows)]
+impl Memory {
+    unsafe fn from_host(handle: u64) -> io::Result<Self> {
+        use windows_sys::Win32::System::Memory::{MapViewOfFile, FILE_MAP_WRITE};
+        let view = MapViewOfFile(handle as _, FILE_MAP_WRITE, 0, 0, 0);
+        if view.Value.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(view.Value.cast()))
+    }
+
+    fn write(&mut self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, PAGE_READWRITE};
+        // SAFETY: `present` checks that the bytes fit in a slot. The memory is
+        // only reserved at first, so make sure that it exists.
+        unsafe {
+            let target = self.0.add(offset as usize);
+            if VirtualAlloc(target.cast(), bytes.len(), MEM_COMMIT, PAGE_READWRITE).is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+        }
         Ok(())
     }
 }

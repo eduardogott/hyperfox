@@ -10,7 +10,7 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 
-use hyperfox_plugin_sdk::protocol::{Display, Permission, PluginInfo, PROTOCOL_VERSION};
+use hyperfox_plugin_sdk::protocol::{Permission, PluginInfo, PROTOCOL_VERSION};
 use serde::Deserialize;
 
 use crate::sandbox;
@@ -31,8 +31,6 @@ struct RawManifest {
     handlers: Vec<RawHandler>,
     #[serde(default)]
     permissions: RawPermissions,
-    #[serde(default)]
-    behavior: RawBehavior,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,21 +69,13 @@ struct RawPermissions {
 }
 
 /// The rest exist in the manifest format, but nothing can grant them yet.
-const SUPPORTED_PERMISSIONS: &[Permission] = &[Permission::Clipboard, Permission::Network];
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct RawBehavior {
-    display: Display,
-    multiple_instances: bool,
-}
+const SUPPORTED_PERMISSIONS: &[Permission] = &[Permission::Network];
 
 #[derive(Debug)]
 pub struct Plugin {
     pub info: PluginInfo,
     pub directory: PathBuf,
     pub executable: PathBuf,
-    pub multiple_instances: bool,
 }
 
 impl Plugin {
@@ -133,12 +123,10 @@ impl Plugin {
                 description: raw.plugin.description,
                 matches: raw.handlers.into_iter().map(|h| h.pattern).collect(),
                 permissions,
-                display: raw.behavior.display,
-                sandbox: sandbox::detect(raw.behavior.display),
+                sandbox: sandbox::detect(),
             },
             directory,
             executable,
-            multiple_instances: raw.behavior.multiple_instances,
         })
     }
 }
@@ -179,8 +167,8 @@ fn validate(raw: &RawManifest) -> Result<(), String> {
             "needs the permission {permission:?}, which is not supported yet"
         ));
     }
-    if raw.behavior.display == Display::Tab && !cfg!(target_os = "linux") {
-        return Err("plugins shown in a tab are only supported on Linux".into());
+    if !cfg!(any(target_os = "linux", windows)) {
+        return Err("plugins are not supported on this system yet".into());
     }
     for path in raw.executable.values() {
         let mut components = Path::new(path).components().peekable();
@@ -291,7 +279,6 @@ match = "https://example.org/*"
         let plugin = load(&manifest()).unwrap();
         assert_eq!(plugin.info.id, ID);
         assert_eq!(plugin.info.matches, ["https://example.org/*"]);
-        assert!(!plugin.multiple_instances);
     }
 
     #[test]

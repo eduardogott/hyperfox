@@ -7,9 +7,7 @@
 
 pub mod protocol;
 mod session;
-#[cfg(unix)]
 mod surface;
 
 pub use session::{HostEvent, Session};
-#[cfg(unix)]
 pub use surface::Surface;

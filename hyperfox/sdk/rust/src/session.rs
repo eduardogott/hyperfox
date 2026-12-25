@@ -8,13 +8,11 @@ use std::thread;
 
 use crate::protocol::{
     read_message, write_message, Frame, HostToPlugin, Initialize, PluginToHost, ViewEvent,
-    PROTOCOL_VERSION,
+    MAX_MESSAGE_LEN, PROTOCOL_VERSION,
 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {
-    /// The user navigated to another address handled by this plugin.
-    OpenUrl(String),
     /// Something happened to the tab that shows this plugin.
     View(ViewEvent),
     /// Save state and exit. Also delivered when the host disappears.
@@ -42,7 +40,6 @@ impl Session {
         }
         thread::spawn(move || loop {
             match read_message(&mut stdin) {
-                Ok(Some(HostToPlugin::OpenUrl { url })) => on_event(HostEvent::OpenUrl(url)),
                 Ok(Some(HostToPlugin::View { event })) => on_event(HostEvent::View(event)),
                 Ok(Some(HostToPlugin::Initialize(_))) => {}
                 Ok(Some(HostToPlugin::Shutdown) | None) | Err(_) => {
@@ -75,6 +72,25 @@ impl Session {
     /// Changes the mouse pointer over the plugin's tab to a CSS cursor.
     pub fn set_cursor(&self, name: &str) -> io::Result<()> {
         self.send(&PluginToHost::Cursor { name: name.into() })
+    }
+
+    /// Puts text on the clipboard. The browser only allows it shortly after the
+    /// user did something in the plugin.
+    pub fn copy(&self, text: &str) -> io::Result<()> {
+        // JSON takes up to six bytes for one.
+        const MAX_LEN: usize = MAX_MESSAGE_LEN / 8;
+        let mut rest = text;
+        loop {
+            let (part, more) = rest.split_at(rest.floor_char_boundary(MAX_LEN));
+            self.send(&PluginToHost::Copy {
+                text: part.into(),
+                done: more.is_empty(),
+            })?;
+            if more.is_empty() {
+                return Ok(());
+            }
+            rest = more;
+        }
     }
 
     pub(crate) fn send_frame(&self, frame: Frame) -> io::Result<()> {
