@@ -3,6 +3,10 @@
 
 "use strict";
 
+// Same host as the plugin's, another origin.
+// eslint-disable-next-line sdl/no-insecure-url
+const INSECURE_URL = "http://example.org/";
+
 function heading(browser) {
   return browser.contentDocument.l10n.getAttributes(
     browser.contentDocument.getElementById("target-heading")
@@ -65,17 +69,46 @@ add_task(async function test_plugin_can_open_the_website() {
 });
 
 add_task(async function test_other_addresses_are_untouched() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.security.https_first", false]],
+  });
   await BrowserTestUtils.withNewTab("about:blank", async browser => {
     for (let url of [
       "https://example.com/",
       "https://test1.example.org/",
-      // Same host, another origin.
-      // eslint-disable-next-line sdl/no-insecure-url
-      "http://example.org/",
+      INSECURE_URL,
     ]) {
       await navigateToWebsite(browser, url);
     }
   });
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_address_upgraded_by_https_first() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.security.https_first", true]],
+  });
+  let requests = [];
+  let observer = channel => {
+    if (channel.QueryInterface(Ci.nsIHttpChannel).URI.spec === INSECURE_URL) {
+      requests.push(INSECURE_URL);
+    }
+  };
+  Services.obs.addObserver(observer, "http-on-before-connect");
+  await BrowserTestUtils.withNewTab("about:blank", async browser => {
+    let url = "https://example.org/";
+    let loaded = BrowserTestUtils.browserLoaded(browser, false, pageFor(url));
+    BrowserTestUtils.startLoadingURIString(browser, INSECURE_URL);
+    await loaded;
+    await TestUtils.waitForCondition(
+      async () => (await receivedUrls()).includes(url),
+      "The plugin got the secure address"
+    );
+    is(browser.currentURI.spec, pageFor(url), "The page stays");
+  });
+  Services.obs.removeObserver(observer, "http-on-before-connect");
+  Assert.deepEqual(requests, [], "Nothing was requested over plain HTTP");
+  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function test_redirects_into_the_site_are_untouched() {
@@ -107,10 +140,14 @@ add_task(async function test_scripted_navigation_does_not_start_the_plugin() {
     let url = PLUGIN_URL + "?scripted";
     let loaded = BrowserTestUtils.browserLoaded(browser, false, pageFor(url));
     SpecialPowers.spawn(browser, [url], target => {
-      content.location.href = target;
+      // Run by the page, because the code here has system privileges.
+      let script = content.document.createElement("script");
+      script.textContent = `location.href = "${target}"`;
+      content.document.body.append(script);
     });
     await loaded;
     ok(!(await receivedUrls()).includes(url), "Waits for the user");
+    is(heading(browser), "hyperfox-running-heading", "The page is shown");
   });
 });
 

@@ -20,6 +20,7 @@ DIRS += [
     "themes",
     "extensions",
     "branding",
+    "/hyperfox/integration",
 ]
 
 DIRS += [

@@ -77,6 +77,7 @@ export const NativePlugins = new (class {
   /** Restarts the host, which looks for plugins again. */
   async reload() {
     await this.#stopHost();
+    this.#stopping = false;
     this.#hostRestarts = 0;
     await this.#startHost();
   }
@@ -234,6 +235,9 @@ export const NativePlugins = new (class {
         loadInfo.loadTriggeredFromExternal ||
         loadInfo.hasValidUserGestureActivation,
     };
+    // Otherwise HTTPS-First takes the cancellation of a request it upgraded for
+    // a failure and retries over plain HTTP.
+    loadInfo.httpsOnlyStatus &= ~Ci.nsILoadInfo.HTTPS_ONLY_UPGRADED_HTTPS_FIRST;
     channel.cancel(Cr.NS_BINDING_ABORTED);
 
     let params = new URLSearchParams({ plugin: plugin.id, url: uri.spec });

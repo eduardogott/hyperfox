@@ -51,7 +51,8 @@ Run it again after changing Rust code under `hyperfox/`. Changes to
 ```
 
 Open `https://example.org/`. The first visit asks for permission; `about:hyperfox`
-lists the plugins.
+lists the plugins. On Linux the demo plugin also needs `libxkbcommon-x11-0`, which it
+loads at run time.
 
 ## Tests
 
