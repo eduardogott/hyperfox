@@ -196,8 +196,8 @@ could sit on top of the same protocol.
 | Phase | Contents | Done when |
 | --- | --- | --- |
 | **0. Prototype** | This code | The checks in section 8 pass |
-| **1. Daily use on Linux** | Own branding, packaging of host and plugins, update story, installing a plugin from a file, routing before the host is ready, choosing between plugins | You can use it as your main browser |
-| **2. First real plugin** | A local-first notes or HTTP client plugin, with memory and startup benchmarks against the website | Measurements justify the approach |
+| **1. Daily use on Linux** | ~~Name, packaging of host and plugins~~ (done). Icon, release or ESR base, updates, installing a plugin from a file, routing before the host is ready, choosing between plugins | You can use it as your main browser |
+| **2. First real plugin** | ~~HTTP client, with a memory benchmark against the website~~ (first version done). Environments, authentication helpers, import from Hoppscotch | Measurements justify the approach |
 | **3. Sandboxing** | Enforced permissions, per platform | A plugin without a permission can't use the resource |
 | **4. In-tab rendering** | Section 6, step 1 and then 2 | The phase 2 plugin runs in a tab |
 | **5. Other platforms** | Windows, then macOS, including signing | Tests run on each |
@@ -207,7 +207,7 @@ them. Until phase 3, only install plugins you trust.
 
 ## 8. The prototype
 
-Smallest set of changes: two upstream files edited (three lines), one directory added.
+Smallest set of changes: three upstream files with small edits, one directory added.
 
 | Requirement | Covered by |
 | --- | --- |
@@ -233,8 +233,6 @@ nothing about replacing a real web application.
 
 ## 10. Limitations and open questions
 
-- **Packaging.** `mach package` doesn't include the preferences file, host or plugins
-  yet, so only a build run from its object directory works.
 - **Startup window.** Addresses opened before the host has answered go to the
   website. Caching the plugin list in the profile would fix it.
 - **Address bar.** It shows `about:hyperfox?…` instead of the original address.

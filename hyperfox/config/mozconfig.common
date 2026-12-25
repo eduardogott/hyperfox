@@ -13,3 +13,9 @@ export MOZ_TELEMETRY_REPORTING=
 # Upstream's updater points at Mozilla's update server, which would offer
 # Firefox builds. Re-enable only together with a Hyperfox update channel.
 ac_add_options --disable-updater
+
+# Identity. The profile directory is set in browser/moz.configure. The base name
+# stays "Firefox" because it ends up in the user agent, which websites inspect.
+ac_add_options --with-branding=hyperfox/branding
+ac_add_options --with-app-name=hyperfox
+export MOZ_APP_REMOTINGNAME=hyperfox

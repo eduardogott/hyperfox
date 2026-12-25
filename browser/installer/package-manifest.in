@@ -266,6 +266,7 @@
 ; All the pref files must be part of base to prevent migration bugs
 @RESPATH@/browser/@PREF_DIR@/firefox.js
 @RESPATH@/browser/@PREF_DIR@/firefox-branding.js
+@RESPATH@/browser/@PREF_DIR@/00-hyperfox.js
 @RESPATH@/greprefs.js
 @RESPATH@/defaults/autoconfig/prefcalls.js
 @RESPATH@/browser/defaults/permissions
@@ -410,6 +411,11 @@ bin/libfreebl_64int_3.so
 ; [ Ping Sender ]
 ;
 @BINPATH@/pingsender@BIN_SUFFIX@
+
+; [ Hyperfox native plugins ]
+;
+@BINPATH@/hyperfox-host@BIN_SUFFIX@
+@BINPATH@/native-plugins/*
 
 ; [ Native Messaging Host Proxy ]
 ;

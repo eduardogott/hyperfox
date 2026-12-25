@@ -8,10 +8,9 @@ shows the current state.
 | File | Change | Reason |
 | --- | --- | --- |
 | `browser/moz.build` | Adds `/hyperfox/integration` to `DIRS` | Builds our code |
+| `browser/moz.configure` | `MOZ_APP_PROFILE` set to `.hyperfox` or `hyperfox` | Otherwise profiles share a directory with an installed Firefox. It can't be set from a mozconfig |
+| `browser/installer/package-manifest.in` | Three entries | Packages the preferences, host and plugins |
 | `browser/moz.configure` | `MOZ_SERVICES_HEALTHREPORT` implied `False` instead of `True` | It is what turns data upload on by default, and no mozconfig can override it |
-
-Packaging will add entries to `browser/installer/package-manifest.in` for
-`00-hyperfox.js`, the host and the plugins.
 
 ## Following Firefox
 
@@ -22,7 +21,7 @@ Packaging will add entries to `browser/installer/package-manifest.in` for
 - **Proposal:** before phase 1 ends, move to a release branch. ESR gets security
   fixes for about a year without feature changes and costs least to maintain. The
   regular release is fresher but needs a merge every few weeks, plus dot releases.
-- Merge rather than rebase published branches. With two patched files, conflicts
+- Merge rather than rebase published branches. With three patched files, conflicts
   should be rare; breakage in the internal APIs we call is likelier. Those are
   listed in section 2 of [architecture.md](architecture.md) and exercised by the
   browser tests.
@@ -44,8 +43,9 @@ This is a summary, not legal advice.
   Keep `about:license`, which carries the third-party notices.
 - New files here use the MPL 2.0 too. Plugins are separate programs talking over a
   pipe, so they can have other licenses.
-- The host and the demo plugin link crates from crates.io (mostly MIT/Apache-2.0).
-  Binary distributions have to include those notices; nothing generates them yet.
+- The host and plugins link crates from crates.io (mostly MIT/Apache-2.0).
+  `scripts/third-party-licenses.py` collects their notices, and packages contain the
+  result as `native-plugins/THIRD-PARTY-LICENSES.txt`.
 - Widevine and OpenH264 are downloaded from Google and Cisco under their own terms.
   Redistributing Widevine support in a fork may need Google's agreement.
 
@@ -55,11 +55,12 @@ The MPL gives no rights to the names or logos of Mozilla and Firefox (see
 `LICENSE`). Builds with modifications must not be distributed under them, so:
 
 - never use `--enable-official-branding` or set `MOZILLA_OFFICIAL`;
-- before distributing anything, replace the `unofficial` branding this prototype
-  uses, which still calls itself Nightly, with a `hyperfox/branding/` directory
-  passed to `--with-branding`;
-- check vendor, application id, user agent, bundle id and profile directory at the
-  same time;
+- `hyperfox/branding/` sets the name. Its icon is the globe from upstream's
+  `unofficial` branding, to be replaced by our own. It only covers Linux: Windows and
+  macOS need more files;
+- the vendor, application id and user agent are still Firefox's. Add-ons and websites
+  check them, so changing them breaks compatibility. "Firefox" in the user agent is
+  common practice among forks;
 - "Hyperfox" ends in "fox" and names a browser. Compare it with Mozilla's
   trademark guidelines, and search for existing products with that name, before
   publishing binaries.

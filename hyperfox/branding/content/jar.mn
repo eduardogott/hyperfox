@@ -1,0 +1,19 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+browser.jar:
+% content branding %content/branding/ contentaccessible=yes
+  content/branding/about-logo.png                (/browser/branding/unofficial/content/about-logo.png)
+  content/branding/about-logo.svg                (/browser/branding/unofficial/content/about-logo.svg)
+  content/branding/about-logo@2x.png             (/browser/branding/unofficial/content/about-logo@2x.png)
+  content/branding/about-wordmark.svg            (wordmark.svg)
+  content/branding/document.ico                  (/browser/branding/unofficial/document.ico)
+  content/branding/document_pdf.svg              (/browser/branding/unofficial/content/document_pdf.svg)
+  content/branding/firefox-wordmark.svg          (wordmark.svg)
+  content/branding/icon16.png                    (/browser/branding/unofficial/default16.png)
+  content/branding/icon32.png                    (/browser/branding/unofficial/default32.png)
+  content/branding/icon48.png                    (/browser/branding/unofficial/default48.png)
+  content/branding/icon64.png                    (/browser/branding/unofficial/default64.png)
+  content/branding/icon128.png                   (/browser/branding/unofficial/default128.png)
+  content/branding/aboutDialog.css               (/browser/branding/unofficial/content/aboutDialog.css)

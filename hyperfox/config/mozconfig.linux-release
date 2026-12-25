@@ -1,0 +1,19 @@
+# Optimised Linux x86_64 build for packaging, with distribution compilers.
+# See hyperfox/docs/building.md.
+
+. "$topsrcdir/hyperfox/config/mozconfig.common"
+
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-hyperfox-release
+
+ac_add_options --disable-bootstrap
+ac_add_options --enable-release
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --enable-linker=lld
+ac_add_options --with-ccache=ccache
+ac_add_options --with-wasi-sysroot=/usr
+
+export CC=clang-20
+export CXX=clang++-20
