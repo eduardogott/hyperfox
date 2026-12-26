@@ -7,6 +7,7 @@ import { ctypes } from "moz-src:///toolkit/components/ctypes/ctypes.sys.mjs";
 
 const FILE_MAP_READ = 4;
 
+/** Reads the memory as a file of the host. */
 class LinuxFrames {
   #path;
 
@@ -25,6 +26,7 @@ class LinuxFrames {
   close() {}
 }
 
+/** Maps the memory into this process. */
 class WindowsFrames {
   #library = ctypes.open("kernel32.dll");
   #mapping;
@@ -65,9 +67,14 @@ class WindowsFrames {
     if (!this.#library) {
       throw new Error("the shared memory was closed");
     }
-    let bytes = ctypes.cast(this.#view, ctypes.uint8_t.ptr);
-    let type = ctypes.ArrayType(ctypes.uint8_t, length).ptr;
-    let pointer = ctypes.cast(bytes.increment(offset), type);
+    let memory = ctypes.cast(
+      this.#view,
+      ctypes.ArrayType(ctypes.uint8_t, offset + length).ptr
+    ).contents;
+    let pointer = ctypes.cast(
+      memory.addressOfElement(offset),
+      ctypes.ArrayType(ctypes.uint8_t, length).ptr
+    );
     return pointer.contents.readTypedArray();
   }
 

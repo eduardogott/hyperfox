@@ -15,6 +15,9 @@ ac_add_options --disable-tests
 ac_add_options --with-ccache=ccache
 ac_add_options --with-wasi-sysroot=/usr
 
+# Not every computer has Microsoft's C++ libraries.
+ac_add_options --with-redist
+
 # Upstream's service that reports the default browser to Mozilla.
 ac_add_options --disable-default-browser-agent
 

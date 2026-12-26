@@ -20,7 +20,7 @@ flowchart LR
   C <-->|"stdin / stdout<br/>framed JSON"| H["hyperfox-host<br/>(Rust)"]
   H <-->|"stdin / stdout<br/>framed JSON"| P1["Plugin process"]
   H <--> P2["Plugin process"]
-  P1 --> W["Native window"]
+  P1 -->|"pictures in<br/>shared memory"| A
 ```
 
 There are three kinds of process and two pipes. Firefox never loads plugin code,
@@ -46,7 +46,7 @@ sequenceDiagram
     T->>U: allow this plugin?
   end
   T->>H: activate(plugin, url)
-  H->>P: spawn + initialize, or openUrl
+  H->>P: spawn + initialize
   P->>H: ready
   H->>T: activated
   Note over T: "Open original website" stays available
@@ -127,8 +127,7 @@ If two plugins match, the first by identifier wins. That is a placeholder.
 exits when the browser closes its stdin. It
 
 - scans the plugin directories and validates each manifest;
-- starts plugins on demand, with a filtered environment, and reuses the running
-  process unless the manifest asks for several instances;
+- starts a process per tab on demand, isolated and with a filtered environment;
 - fails an activation when the plugin exits or doesn't report `ready` in 10 s;
 - treats a malformed message as fatal for that plugin only;
 - asks plugins to stop at shutdown and kills them after 2 s.
@@ -166,16 +165,16 @@ requires publishing the SDK crate.
 
 ## 6. Showing a plugin inside a tab
 
-Step 1 below works on Linux, for plugins with `display = "tab"` in their manifest. The
-others still open windows. Firefox has nothing ready-made: NPAPI and its windowed plugins
-are gone, and `WindowType` has no plugin kind any more **[V]**.
+Every plugin is shown in its tab; none opens windows. Firefox has nothing ready-made for
+this: NPAPI and its windowed plugins are gone, and `WindowType` has no plugin kind any
+more **[V]**.
 
 | Option | For | Against |
 | --- | --- | --- |
 | **A. Shared surface**: the plugin renders off-screen; Firefox composites the buffer in the tab | Works the same on X11, Wayland, Windows and macOS; clipping, scrolling, tab switching and screenshots just work; fits sandboxing | Input, IME, cursor, accessibility and frame timing need a protocol. Needs a small native component |
 | **B. Native child window** placed over the tab | Plugin keeps its normal toolkit; quick on X11 and Windows | Always on top of browser UI, focus problems, breaks when tabs move. A Wayland client can't embed another client's surface |
 | **C. UI description** rendered by Firefox | Small, accessible, easy to sandbox | Not a native renderer; every plugin must use our widget set |
-| **D. Keep separate windows** | Done; plugins keep their toolkit | Not in a tab |
+| **D. Separate windows** | Plugins keep their toolkit; what the first prototype did | Not in a tab, and X11 lets windows spy on each other |
 
 We go for A, in steps:
 
@@ -186,30 +185,36 @@ We go for A, in steps:
    `LayersSurfaces.ipdlh`) **[V]**. Whether a buffer from a foreign process can be
    imported without touching Gecko beyond one new component is **[U]**. The
    measurements below suggest that only video, 3D and very large windows need it.
-3. **[P]** Accessibility, drag and drop, copying to the clipboard, and showing what an
-   input method is composing.
+3. **[P]** Accessibility, drag and drop, and showing what an input method is composing.
 
 ### How it works
 
 ```
-plugin ──pixels──▶ shared memory (memfd) ──IOUtils.read──▶ canvas in about:hyperfox
-   ▲                                                              │
-   └────── host ◀──── resize, pointer, key, text, frameShown ─────┘
+plugin ──pixels──▶ shared memory ──SharedFrames.sys.mjs──▶ canvas in about:hyperfox
+   ▲                                                             │
+   └────── host ◀──── resize, pointer, key, text, frameShown ────┘
 ```
 
-- The host creates the memory, seals its size, and gives the plugin the descriptor. The
-  browser reads it through `/proc/HOST/fd/N`. This needed no native component and no
-  change to Gecko. Other systems need another way to do it.
+- The host creates the memory and gives the plugin a descriptor or handle. On Linux it is
+  a memfd with a sealed size, and the browser reads it through `/proc/HOST/fd/N`. On
+  Windows it is a file mapping without a file, with a random name that the browser opens
+  through ctypes. This needed no native component and no change to Gecko.
 - There are two slots. The plugin fills one, announces it, and waits for `frameShown`,
   which `requestAnimationFrame` paces. So it can't flood the browser, and hardly draws
   while its tab is in the background.
-- Text comes from an invisible text field, so dead keys, input methods and pasting work.
+- Text comes from an invisible text field, so dead keys and input methods work.
   Browser shortcuts keep working too; the plugin sees them but can't block them.
 - Each tab has a process of its own, which ends when the tab closes, reloads or goes
   elsewhere. Unsaved state is lost then. A plugin that needs shared state between tabs
   has to coordinate through its data directory.
-- These plugins never connect to the display server, so they are fully isolated even in
-  X11 sessions.
+- The browser handles the clipboard. It hands over what the user pastes, asks for the
+  selection when the user copies or cuts, and writes that itself. A plugin can also copy
+  by itself, for a "Copy" button, within 5 seconds of a key press or click in it.
+- Plugins never connect to the display server or the graphics driver, which would
+  weaken their isolation.
+- `sdk/egui` runs interfaces written with [egui](https://github.com/emilk/egui) this
+  way. Its rasterizer takes the place of OpenGL and a window library. It only draws when
+  the interface changes.
 
 Known limits: areas above 4096 × 4096 pixels are cut off, and screen readers see only
 the plugin's name.
@@ -236,9 +241,9 @@ main thread. The time until the screen itself changes isn't included.
 | **0. Prototype** | This code | The checks in section 8 pass |
 | **1. Daily use on Linux** | ~~Name, packaging of host and plugins~~ (done). Icon, release or ESR base, updates, installing a plugin from a file, routing before the host is ready, choosing between plugins | You can use it as your main browser |
 | **2. First real plugin** | ~~HTTP client, with a memory benchmark against the website~~ (first version done). Environments, authentication helpers, import from Hoppscotch | Measurements justify the approach |
-| **3. Sandboxing** | ~~Linux: files, network, processes~~ (done). Windows, macOS, brokered permissions | A plugin without a permission can't use the resource |
-| **4. In-tab rendering** | ~~Section 6, step 1~~ (done, demo plugin). Move the HTTP client into the tab, then step 2 if needed | The phase 2 plugin runs in a tab |
-| **5. Other platforms** | Windows, then macOS, including signing | Tests run on each |
+| **3. Sandboxing** | ~~Linux and Windows: files, network, processes~~ (done). macOS, brokered permissions | A plugin without a permission can't use the resource |
+| **4. In-tab rendering** | ~~Section 6, step 1, for every plugin~~ (done). Step 2 if needed | The phase 2 plugin runs in a tab |
+| **5. Other platforms** | ~~Windows package~~ (first version, see [building.md](building.md) for what was tested). Installer and signing for Windows, then macOS | Tests run on each |
 
 Phase 2 comes before the sandbox and embedding so that a real plugin shapes
 them. Where [security.md](security.md) says that plugins aren't fully isolated, only install those you trust.
@@ -254,7 +259,8 @@ Smallest set of changes: three upstream files with small edits, one directory ad
 | Plugin discovered through a manifest and registers a URL | Same |
 | Test URL (`https://example.org/*`) starts or activates it | Same |
 | Plugin shows its interface in the tab | `browser_plugin_tab.js` |
-| Plugin shows a native interface | `plugins/demo` and `plugins/http-client`, checked by hand |
+| Real plugins work in it, including the clipboard | `browser_plugin_tab.js`, and `plugins/http-client` checked by hand |
+| Isolation and shared memory on Windows | `native-host/tests/windows.rs` |
 | Bypass to the original website | `browser_plugin_routing.js` |
 | Failure falls back to the website | `browser_plugin_failure.js` |
 | Telemetry and crash uploads off | `browser_privacy_defaults.js`, [privacy-telemetry.md](privacy-telemetry.md) |
@@ -293,9 +299,7 @@ Read it with these limits in mind:
 - **Startup window.** Addresses opened before the host has answered go to the
   website. Caching the plugin list in the profile would fix it.
 - **Address bar.** It shows `about:hyperfox?…` instead of the original address.
-- **Tab and plugin lifetime.** Closing the tab leaves the window of a plugin open that
-  has its own.
-  What should happen when several tabs use one instance?
+- **Unsaved state** in a plugin is lost when its tab closes or reloads.
 - **History.** Routed visits aren't recorded.
 - **Identity.** Should plugins ever serve containers or private windows?
 - **Site data.** Can a plugin use the user's web session for its site? Handing out

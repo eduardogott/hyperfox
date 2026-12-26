@@ -13,7 +13,7 @@ is upload telemetry or crash reports. Statements marked
 | Usage ping | `MOZ_SERVICES_HEALTHREPORT` off | `datareporting.usage.uploadEnabled` false |
 | Aggregated reports (DAP) | – | Ad attribution off, server addresses blanked. They don't check the telemetry preferences, so this matters |
 | Crash reports | `--disable-crashreporter`, no report address | Submission preferences off |
-| Default browser agent (Windows) | `--disable-default-browser-agent`, to be added by Windows builds | – |
+| Default browser agent (Windows) | `--disable-default-browser-agent` in `mozconfig.windows-release` | – |
 | Studies and rollouts | – | Off. Rollouts have a switch of their own that ignores the telemetry setting |
 | Remote messages, UI tours, system add-ons | – | Off |
 | Ads, sponsored and recommended content, remote widgets | – | Off |
@@ -36,7 +36,7 @@ upload code again. `browser_privacy_defaults.js` checks the resulting build.
 | `firefox.settings.services.mozilla.com`, `firefox-settings.mozilla-backup.org` *(observed)* | Remote Settings: certificate revocation, add-on blocklist, tracking protection lists, search engines | **Security** | Names and versions of data sets | Don't |
 | `firefox-portal-detection.com` *(observed)* | Detects Wi-Fi login pages and IPv4/IPv6 connectivity | Function | Nothing beyond the request | `network.captive-portal-service.enabled`, `network.connectivity-service.enabled` |
 | `push.services.mozilla.com` *(observed)* | Web push notifications | Function | Random identifier, subscriptions | `dom.push.connection.enabled` |
-| `aus5.mozilla.org`, `ciscobinary.openh264.org`, `update.googleapis.com` *(observed)* | OpenH264 and Widevine downloads and updates | Security updates for media plugins | Version, platform | `media.gmp-provider.enabled` |
+| `aus5.mozilla.org`, `ciscobinary.openh264.org`, `update.googleapis.com`, and as mirrors `edgedl.me.gvt1.com` and `www.google.com` *(observed)* | OpenH264 and Widevine downloads and updates | Security updates for media plugins | Version, platform | `media.gmp-provider.enabled` |
 | `versioncheck*.addons.mozilla.org` | Updates of installed extensions | **Security** | Extension ids and versions, browser version | `extensions.update.enabled` |
 | `shavar.services.mozilla.com` | Tracking protection lists | Privacy | List versions | – |
 | `safebrowsing.googleapis.com` | Phishing and malware lists | **Security**, but needs an API key; see below | Hash prefixes | `browser.safebrowsing.*` |
@@ -85,6 +85,11 @@ off, and a 25 second run confirmed it; the request had come after 3 seconds.
 
 The packaged release build, idle for 100 seconds with a fresh profile, contacted only
 hosts marked "yes" in the Hyperfox column.
+
+The Windows package, idle for 110 seconds with a fresh profile under Wine 9, contacted
+the same hosts and the two mirrors for Widevine that the table above names. It hasn't
+been audited on Windows itself, which also makes connections of its own for programs,
+such as SmartScreen's checks of downloaded files.
 
 What this doesn't show: requests that only follow a successful response, daily or
 weekly timers, anything triggered by browsing, and other platforms. Repeat it with

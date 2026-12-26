@@ -2,7 +2,7 @@
 
 ## Changes to upstream files
 
-Keep this list complete. `git diff <upstream commit> -- . ':!hyperfox' ':!CLAUDE.md'`
+Keep this list complete. `git diff <upstream commit> -- . ':!hyperfox' ':!CLAUDE.md' ':!.github'`
 shows the current state.
 
 | File | Change | Reason |
@@ -11,6 +11,9 @@ shows the current state.
 | `browser/moz.configure` | `MOZ_APP_PROFILE` set to `.hyperfox` or `hyperfox` | Otherwise profiles share a directory with an installed Firefox. It can't be set from a mozconfig |
 | `browser/installer/package-manifest.in` | Three entries | Packages the preferences, host and plugins |
 | `browser/moz.configure` | `MOZ_SERVICES_HEALTHREPORT` implied `False` instead of `True` | It is what turns data upload on by default, and no mozconfig can override it |
+
+`.github/workflows/hyperfox-windows.yml` is the only file of ours outside `hyperfox/` and
+`CLAUDE.md`, because GitHub looks for it there.
 
 ## Following Firefox
 
@@ -56,8 +59,8 @@ The MPL gives no rights to the names or logos of Mozilla and Firefox (see
 
 - never use `--enable-official-branding` or set `MOZILLA_OFFICIAL`;
 - `hyperfox/branding/` sets the name. Its icon is the globe from upstream's
-  `unofficial` branding, to be replaced by our own. It only covers Linux: Windows and
-  macOS need more files;
+  `unofficial` branding, to be replaced by our own. It covers Linux and
+  Windows, without an installer;
 - the vendor, application id and user agent are still Firefox's. Add-ons and websites
   check them, so changing them breaks compatibility. "Firefox" in the user agent is
   common practice among forks;

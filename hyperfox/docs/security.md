@@ -8,9 +8,8 @@ approved, or wants more permissions.
 
 | Level | When | Plugins can |
 | --- | --- | --- |
-| Full | Linux with Landlock (5.13 or newer): plugins shown in a tab, and all plugins in a Wayland session | Do only what [Sandbox on Linux](#sandbox-on-linux) lists |
-| Partial | Plugins with their own windows in an X11 session | Also read the keyboard and control other windows, which X11 allows any program to do. That is enough to escape |
-| None | Other systems, and Linux without Landlock | Do anything the user's account can. **Only install plugins whose code you trust** |
+| Full | Linux with Landlock (5.13 or newer), and Windows | Do only what [Sandbox on Linux](#sandbox-on-linux) and [Sandbox on Windows](#sandbox-on-windows) list |
+| None | Other systems, Linux without Landlock, and Wine | Do anything the user's account can. **Only install plugins whose code you trust** |
 
 What does hold:
 
@@ -26,7 +25,7 @@ What does hold:
 | Interception of sign-in flows | Redirects, form posts and popups with an opener stay on the web |
 | Plugin opening privileged addresses | Host and browser both accept only http(s), and load it with a null principal |
 | Other local processes joining the connection | Inherited pipes only, no listening endpoint |
-| Browser secrets in the environment or open files | Only an allowlist of variables reaches plugins; under Linux, inherited descriptors are closed |
+| Browser secrets in the environment or open files | Only an allowlist of variables reaches plugins; inherited descriptors and handles are limited to three pipes and the shared memory |
 
 What doesn't:
 
@@ -34,9 +33,10 @@ What doesn't:
   can choose that address. Plugins must treat addresses as untrusted input.
 - An unapproved plugin isn't started, but any other program running as the user can
   change the approvals in the profile, or the browser itself.
-- A plugin shown in a tab can draw anything there, including imitations of websites or
+- A plugin can draw anything in its tab, including imitations of websites or
   of the browser. The bar above it, with its name, is the browser's.
-- A plugin can bring the browser to the front by calling `openInBrowser`.
+- A plugin can replace what is in the clipboard shortly after the user pressed a key or
+  clicked in it, not only when asked to copy. It can't read the clipboard.
 - Plugin packages aren't signed.
 - The HTTP client stores the requests a user saves unencrypted, including credentials
   in them, in a file only that user can read. It should use the OS keychain.
@@ -48,7 +48,7 @@ What doesn't:
 
 ## Sandbox on Linux
 
-`native-host/src/sandbox.rs`. The host starts itself again; that process restricts
+`native-host/src/sandbox/linux.rs`. The host starts itself again; that process restricts
 itself with Landlock and seccomp and then turns into the plugin, so the restrictions
 are in place before any of the plugin's code runs. They also apply to everything the
 plugin starts, and can't be lifted. Neither needs privileges or other programs.
@@ -58,14 +58,13 @@ Bubblewrap would, and Ubuntu restricts the user namespaces it depends on.
 | --- | --- |
 | Its own data directory | Read and write. `HOME` and `TMPDIR` point there |
 | Its own installation, system programs and libraries | Read and execute |
-| Fonts, graphics, time zone and certificate configuration | Read |
+| Fonts, time zone and certificate configuration | Read |
 | Hardware information in `/sys` and `/proc`, its own process | Read |
-| GPU | Render devices only |
+| GPU, display server | None |
 | Everything else in the file system, including `/tmp` and the user's files | None |
 | Network | With the `network` permission: IPv4 and IPv6, any address, including the local network and this computer |
+| D-Bus, systemd, sockets of other programs | None: Unix sockets can't be created |
 | Other processes | No tracing, reading memory or environment, or shared memory. No signals on Linux 6.12 or newer |
-| Display | None for plugins shown in a tab. Otherwise, under Wayland, the host opens the connection and hands it over |
-| D-Bus, systemd, sockets of other programs | None: Unix sockets can't be created. In X11 sessions they can, because X11 needs them |
 
 `native-host/tests/probe.py` tries to get around this in 18 ways. The tests check that
 all of them work outside the sandbox and none do inside.
@@ -74,23 +73,46 @@ Known gaps:
 
 - **Names of files.** Landlock doesn't hide whether a path exists, its size or its
   dates from a plugin that guesses the path.
-- **Wayland compositors** decide what clients may do. Some, mostly those based on
-  wlroots, let any client take screenshots or type into other windows.
-- **The clipboard** can't be withheld from plugins with windows. Wayland gives it to the
-  focused one. Plugins in a tab only get what the user pastes.
 - **Resources.** A plugin can use up memory, CPU and disk space.
 - **Network** is all or nothing. It isn't limited to the plugin's sites.
 - **The kernel** remains exposed: system calls are allowed unless listed, because each
-  toolkit and graphics driver needs different ones.
-- **NVIDIA's driver, real GPUs, and lookups through real DNS servers** haven't been
-  tested.
-- Without D-Bus, **screen readers can't read plugins**, and desktop notifications and
-  file dialogs through portals don't work. Those need the host as a go-between.
+  language's runtime needs different ones.
+- **Lookups through real DNS servers** haven't been tested.
+- **Screen readers can't read plugins**, and desktop notifications and file dialogs don't
+  work. Those need the host as a go-between.
 - Programs from the user's home directory, such as a Python from `pyenv`, can't run.
+
+## Sandbox on Windows
+
+`native-host/src/sandbox/windows.rs`. Each plugin runs in an AppContainer named
+`hyperfox.` plus its identifier, which is what Windows uses for apps from its store. It
+owns nothing by default. A job object ends the plugin together with the host.
+
+| Resource | Access |
+| --- | --- |
+| Its own data directory | Read and write. The host adds the container to the directory's access list |
+| Its own installation | Read and execute, added the same way |
+| Windows's own files, and what the administrator opened to all app packages | Read |
+| The user's files | None |
+| Network | With the `network` permission: the internet and the local network, but not this computer |
+| Other processes, clipboard, global hooks, other programs' windows | None |
+
+`native-host/tests/windows.rs` attempts the forbidden things with a plugin made for that.
+
+Known gaps:
+
+- **Servers on this computer.** Windows blocks them for all containers, which limits the
+  HTTP client. Its error message explains the exemption an administrator can add:
+  `CheckNetIsolation LoopbackExempt -a -n=hyperfox.org.hyperfox.http-client`.
+- **Profiles share containers.** The same plugin in two browser profiles is one identity
+  to Windows, so one instance can read the other's data.
+- **Traces.** Windows keeps a small registration per plugin after Hyperfox is deleted.
+- **Identifiers** longer than 55 characters are too long for a container's name, and
+  such a plugin doesn't start.
+- Resources, the kernel and the network as a whole are as on Linux.
 
 ## Still to do
 
-- Windows: AppContainer or a restricted token, plus a job object.
 - macOS: the App Sandbox entitlement. `sandbox-exec` is deprecated.
 - Requests the host brokers for files, notifications, microphone and camera. Until
   then, plugins that require one of them aren't loaded.

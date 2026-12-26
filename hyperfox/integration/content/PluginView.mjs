@@ -352,7 +352,7 @@ export class PluginView {
 
   #onPaste(pasted) {
     let text = pasted.toWellFormed();
-    for (let start = 0; start < text.length;) {
+    for (let start = 0; start < text.length; ) {
       let end = start + PASTE_CHUNK_LEN;
       // Don't split a character that consists of two units.
       if (/[\uD800-\uDBFF]/.test(text[end - 1])) {

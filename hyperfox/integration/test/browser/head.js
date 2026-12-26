@@ -43,10 +43,7 @@ async function setUpPlugin({ approved = false } = {}) {
   );
   let directory = PathUtils.join(root, PLUGIN_ID);
   await IOUtils.makeDirectory(directory);
-  await IOUtils.writeUTF8(
-    PathUtils.join(directory, "plugin.toml"),
-    MANIFEST
-  );
+  await IOUtils.writeUTF8(PathUtils.join(directory, "plugin.toml"), MANIFEST);
   let executable = PathUtils.join(directory, "plugin.py");
   await IOUtils.copy(getTestFilePath("plugin.py"), executable);
   await IOUtils.setPermissions(executable, 0o755);

@@ -17,5 +17,6 @@ objdir="$PWD/obj-hyperfox-windows"
 
 ./mach build
 hyperfox/scripts/install-native.sh "$objdir"
-./mach package
-ls -lh "$objdir"/dist/hyperfox-*.zip
+# `mach package` would go on to the installer, which needs NSIS.
+make -s -C "$objdir/browser/installer" make-package-internal
+ls -lh "$objdir"/dist/hyperfox-*.win64.zip
