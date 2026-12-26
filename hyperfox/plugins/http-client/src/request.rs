@@ -8,10 +8,17 @@ use serde::{Deserialize, Serialize};
 use ureq::http;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
+use url::{Host, Url};
 
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// The name comes from `container_name` in the native host.
+const LOOPBACK_HINT: &str = "\
+Windows keeps isolated programs from reaching servers on this computer. To allow it for this \
+client, run this in a terminal as administrator:\n\
+CheckNetIsolation LoopbackExempt -a -n=hyperfox.org.hyperfox.http-client";
+
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +72,15 @@ fn complete_url(input: &str) -> String {
     format!("{scheme}://{input}")
 }
 
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
 /// The connection for one request. Shutting it down cancels the request.
 pub fn agent(request: &Request) -> Agent {
     Agent::config_builder()
@@ -83,9 +99,10 @@ pub fn agent(request: &Request) -> Agent {
 }
 
 pub fn send(agent: &Agent, request: &Request) -> Result<Response, String> {
+    let url = Url::parse(&complete_url(&request.url)).map_err(|e| e.to_string())?;
     let mut builder = http::Request::builder()
         .method(request.method.as_str())
-        .uri(complete_url(&request.url));
+        .uri(url.as_str());
     for header in &request.headers {
         let name = header.name.trim();
         if !name.is_empty() {
@@ -103,7 +120,12 @@ pub fn send(agent: &Agent, request: &Request) -> Result<Response, String> {
                 .map_err(|e| e.to_string())?,
         )
     };
-    let mut response = result.map_err(|e| e.to_string())?;
+    let mut response = result.map_err(|e| {
+        if cfg!(windows) && is_loopback(&url) {
+            return format!("{e}\n\n{LOOPBACK_HINT}");
+        }
+        e.to_string()
+    })?;
     let bytes = response
         .body_mut()
         .with_config()
@@ -195,6 +217,21 @@ mod tests {
         ] {
             assert_eq!(complete_url(input), expected);
         }
+    }
+
+    #[test]
+    fn encodes_addresses() {
+        let (address, server) = serve(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]);
+        send(&Request {
+            url: format!("{address}/café?q=a b"),
+            ..Default::default()
+        })
+        .unwrap();
+        let received = server.join().unwrap().remove(0);
+        assert!(
+            received.starts_with("GET /caf%C3%A9?q=a%20b "),
+            "{received}"
+        );
     }
 
     #[test]

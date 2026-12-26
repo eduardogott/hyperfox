@@ -56,7 +56,7 @@ export class NativeHost {
   }
 
   /**
-   * Launches or activates a plugin. Rejects if it can't show the address.
+   * Starts an instance of a plugin. Rejects if it can't show the address.
    *
    * @param {string} pluginId
    * @param {string} url
@@ -79,7 +79,7 @@ export class NativeHost {
   }
 
   /**
-   * @param {number} instanceId An instance shown in a tab.
+   * @param {number} instanceId A running instance.
    * @param {object} event See `ViewEvent` in sdk/rust/src/protocol.rs.
    */
   sendViewEvent(instanceId, event) {

@@ -11,13 +11,14 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use eframe::egui::{self, Color32, Key, RichText, TextEdit, ViewportCommand};
-use hyperfox_plugin_sdk::{HostEvent, Session};
+use hyperfox_plugin_egui::egui::{self, Color32, Key, RichText, TextEdit};
+use hyperfox_plugin_egui::App;
+use hyperfox_plugin_sdk::Session;
 
 use request::{Header, Request, Response, METHODS};
 use store::Store;
 
-/// Laying out more text than this on every frame makes the window sluggish.
+/// Laying out more text than this on every frame makes the interface sluggish.
 const MAX_SHOWN: usize = 256 * 1024;
 
 const OK_COLOR: Color32 = Color32::from_rgb(0x2a, 0x9d, 0x5c);
@@ -41,11 +42,6 @@ struct Pending {
 }
 
 struct HttpClient {
-    session: Session,
-    events: Receiver<HostEvent>,
-    website: String,
-    is_ready: bool,
-
     store: Result<Store, String>,
     name: String,
     request: Request,
@@ -57,21 +53,10 @@ struct HttpClient {
 }
 
 impl HttpClient {
-    fn new(ctx: &egui::Context) -> std::io::Result<Self> {
-        let (sender, events) = mpsc::channel();
-        let repaint = ctx.clone();
-        let session = Session::start(move |event| {
-            let _ = sender.send(event);
-            repaint.request_repaint();
-        })?;
-        let init = session.init();
-        let store = Store::load(Path::new(&init.data_dir))
+    fn new(session: &Session) -> Self {
+        let store = Store::load(Path::new(&session.init().data_dir))
             .map_err(|e| format!("Saved requests can't be read: {e}"));
-        Ok(Self {
-            website: init.url.clone(),
-            session,
-            events,
-            is_ready: false,
+        Self {
             store,
             name: String::new(),
             request: Request::default(),
@@ -80,7 +65,7 @@ impl HttpClient {
             notice: None,
             request_tab: RequestTab::Headers,
             response_tab: ResponseTab::Body,
-        })
+        }
     }
 
     fn send(&mut self, ctx: &egui::Context) {
@@ -150,7 +135,7 @@ impl HttpClient {
 
         let mut deleted = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, saved) in store.requests.iter().enumerate() {
+            for saved in &store.requests {
                 let label = format!("{}  {}", saved.request.method, saved.name);
                 let entry = ui.selectable_label(saved.name == self.name, label);
                 if entry.clicked() {
@@ -159,14 +144,14 @@ impl HttpClient {
                 }
                 entry.context_menu(|ui| {
                     if ui.button("Delete").clicked() {
-                        deleted = Some(index);
+                        deleted = Some(saved.name.clone());
                         ui.close();
                     }
                 });
             }
         });
-        if let Some(index) = deleted {
-            result = store.delete(index);
+        if let Some(name) = deleted {
+            result = store.delete(&name);
         }
         if let Err(e) = result {
             self.notice = Some(format!("Couldn't save: {e}"));
@@ -297,45 +282,15 @@ impl HttpClient {
     }
 }
 
-impl eframe::App for HttpClient {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if !self.is_ready {
-            self.is_ready = true;
-            if self.session.ready().is_err() {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        }
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                HostEvent::OpenUrl(url) => {
-                    self.website = url;
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                // Only sent to plugins shown in a tab.
-                HostEvent::View(_) => {}
-                HostEvent::Shutdown => ctx.send_viewport_cmd(ViewportCommand::Close),
-            }
-        }
+impl App for HttpClient {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &Session) {
         self.receive();
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         egui::Panel::left("saved")
             .default_size(220.0)
             .show(ui, |ui| self.saved_requests(ui));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Open original website").clicked() {
-                    if let Err(e) = self.session.open_in_browser(&self.website) {
-                        self.notice = Some(format!("Couldn't reach the browser: {e}"));
-                    }
-                }
-                if let Some(notice) = &self.notice {
-                    ui.colored_label(ERROR_COLOR, notice);
-                }
-            });
-        });
+        if let Some(notice) = &self.notice {
+            egui::Panel::bottom("status").show(ui, |ui| ui.colored_label(ERROR_COLOR, notice));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             self.address_bar(ui);
             ui.separator();
@@ -346,17 +301,6 @@ impl eframe::App for HttpClient {
     }
 }
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("HTTP Client")
-            .with_app_id("org.hyperfox.http-client")
-            .with_inner_size([960.0, 640.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "HTTP Client",
-        options,
-        Box::new(|cc| Ok(Box::new(HttpClient::new(&cc.egui_ctx)?))),
-    )
+fn main() -> std::io::Result<()> {
+    hyperfox_plugin_egui::run(|_, session| HttpClient::new(session))
 }

@@ -6,6 +6,7 @@
 """Prints the notices of the crates linked into the native host and plugins."""
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -15,8 +16,8 @@ NOTICE_NAMES = ("licen", "copying", "notice", "copyright", "unlicense")
 
 
 def linked_packages():
-    """Yields the crates that the binaries for this platform depend on."""
-    target = next(
+    """Yields the crates that the binaries depend on."""
+    target = os.environ.get("CARGO_BUILD_TARGET") or next(
         line.split()[1]
         for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
         if line.startswith("host:")

@@ -36,11 +36,7 @@ const APPROVAL = {
 };
 
 // Installs the test plugin and starts the host.
-async function setUpPlugin({
-  approved = false,
-  display = "window",
-  script = "plugin.py",
-} = {}) {
+async function setUpPlugin({ approved = false } = {}) {
   let root = await IOUtils.createUniqueDirectory(
     PathUtils.tempDir,
     "native-plugins"
@@ -49,12 +45,10 @@ async function setUpPlugin({
   await IOUtils.makeDirectory(directory);
   await IOUtils.writeUTF8(
     PathUtils.join(directory, "plugin.toml"),
-    `${MANIFEST}[behavior]
-display = "${display}"
-`
+    MANIFEST
   );
   let executable = PathUtils.join(directory, "plugin.py");
-  await IOUtils.copy(getTestFilePath(script), executable);
+  await IOUtils.copy(getTestFilePath("plugin.py"), executable);
   await IOUtils.setPermissions(executable, 0o755);
 
   await SpecialPowers.pushPrefEnv({
@@ -99,6 +93,15 @@ async function receivedUrls() {
 
 function pageFor(url) {
   return `about:hyperfox?${new URLSearchParams({ plugin: PLUGIN_ID, url })}`;
+}
+
+async function events() {
+  try {
+    let log = await IOUtils.readUTF8(dataFile("events"));
+    return log.trim().split("\n").map(JSON.parse);
+  } catch {
+    return [];
+  }
 }
 
 // Navigates like a user would and waits for the routed page.

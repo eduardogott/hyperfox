@@ -6,18 +6,7 @@
 const RED = [255, 0, 0, 255];
 const GREEN = [0, 255, 0, 255];
 
-add_setup(() =>
-  setUpPlugin({ approved: true, display: "tab", script: "tab_plugin.py" })
-);
-
-async function events() {
-  try {
-    let log = await IOUtils.readUTF8(dataFile("events"));
-    return log.trim().split("\n").map(JSON.parse);
-  } catch {
-    return [];
-  }
-}
+add_setup(() => setUpPlugin({ approved: true }));
 
 function waitForEvent(expected) {
   return TestUtils.waitForCondition(
@@ -110,6 +99,73 @@ add_task(async function test_shows_the_plugin_and_forwards_input() {
     );
   });
   await waitForEvent({ type: "stopped" });
+});
+
+add_task(async function test_copy_and_paste() {
+  await withPluginTab(async (browser, canvas) => {
+    let window = browser.contentWindow;
+    // The last unit of the first message would be half of a character.
+    let pasted = "olá\n" + "x".repeat(128 * 1024 - 5) + "🦊" + "y".repeat(1000);
+    await SimpleTest.promiseClipboardChange(pasted, () =>
+      Cc["@mozilla.org/widget/clipboardhelper;1"]
+        .getService(Ci.nsIClipboardHelper)
+        .copyString(pasted)
+    );
+    EventUtils.synthesizeKey("v", { accelKey: true }, window);
+    await TestUtils.waitForCondition(
+      async () => (await events()).filter(e => e.type === "paste").length === 2,
+      "The plugin got the text in pieces"
+    );
+    let pieces = (await events()).filter(e => e.type === "paste");
+    Assert.strictEqual(
+      pieces.map(e => e.text).join(""),
+      pasted,
+      "Nothing is missing"
+    );
+    ok(!(await events()).some(e => e.type === "text"), "It isn't typed too");
+
+    for (let [key, modifiers] of [
+      ["c", { accelKey: true }],
+      ["x", { accelKey: true }],
+      ["KEY_Insert", { ctrlKey: true }],
+      ["KEY_Delete", { shiftKey: true }],
+    ]) {
+      EventUtils.sendString("!", window);
+      pasted += "!";
+      await SimpleTest.promiseClipboardChange(pasted, () =>
+        EventUtils.synthesizeKey(key, modifiers, window)
+      );
+    }
+    EventUtils.synthesizeKey("KEY_Insert", { shiftKey: true }, window);
+    await TestUtils.waitForCondition(
+      async () => (await events()).filter(e => e.type === "paste").length === 4,
+      "The other shortcut pastes too"
+    );
+    await waitForEvent({ type: "cut" });
+
+    // The plugin tries to copy something without being asked.
+    window.document.activeElement.blur();
+    await SimpleTest.promiseClipboardChange(
+      null,
+      () => EventUtils.synthesizeWheel(canvas, 5, 5, { deltaY: -3 }, window),
+      "text/plain",
+      1000,
+      true
+    );
+    await waitForEvent({ type: "wheel" });
+  });
+});
+
+add_task(async function test_theme() {
+  await SpecialPowers.pushPrefEnv({ set: [["ui.systemUsesDarkTheme", 0]] });
+  await withPluginTab(async () => {
+    let [first] = await events();
+    Assert.deepEqual(first, { type: "theme", dark: false }, "Known up front");
+    await SpecialPowers.pushPrefEnv({ set: [["ui.systemUsesDarkTheme", 1]] });
+    await waitForEvent({ type: "theme", dark: true });
+    await SpecialPowers.popPrefEnv();
+  });
+  await SpecialPowers.popPrefEnv();
 });
 
 add_task(async function test_resizing() {

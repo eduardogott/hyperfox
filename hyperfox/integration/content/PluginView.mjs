@@ -2,12 +2,43 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+const { openSharedFrames } = ChromeUtils.importESModule(
+  "moz-src:///hyperfox/integration/SharedFrames.sys.mjs"
+);
+
 // These match sdk/rust/src/protocol.rs.
 const MAX_SIZE = 4096;
 const SLOT_LEN = MAX_SIZE * MAX_SIZE * 4;
 const BUTTONS = ["primary", "middle", "secondary"];
 
 const LINE_HEIGHT = 16;
+
+/** Keeps messages below their maximum length, however the text is escaped. */
+const PASTE_CHUNK_LEN = 128 * 1024;
+const MAX_COPY_LEN = 64 * 1024 * 1024;
+
+const { platform } = ChromeUtils.importESModule(
+  "resource://gre/modules/AppConstants.sys.mjs"
+).AppConstants;
+
+/** How long after the user did something a plugin may change the clipboard. */
+const COPY_TIMEOUT = 5000;
+
+function clipboardCommand({ key, ctrlKey, shiftKey, altKey, metaKey }) {
+  let isMac = platform === "macosx";
+  let accel = isMac ? metaKey && !ctrlKey : ctrlKey && !metaKey;
+  if (altKey) {
+    return null;
+  }
+  if (accel && !shiftKey) {
+    let commands = { c: "copy", x: "cut", v: "paste", insert: "copy" };
+    return commands[key.toLowerCase()] ?? null;
+  }
+  if (shiftKey && !ctrlKey && !metaKey) {
+    return { Delete: "cut", Insert: "paste" }[key] ?? null;
+  }
+  return null;
+}
 
 /**
  * Shows a plugin in part of a page. The plugin draws into shared memory, which
@@ -26,6 +57,9 @@ export class PluginView {
   #send = null;
   #resizeObserver = null;
   #hasInput = false;
+  #darkMode = window.matchMedia("(prefers-color-scheme: dark)");
+  #lastAction = -Infinity;
+  #copied = "";
 
   /**
    * @param {HTMLElement} container
@@ -40,12 +74,14 @@ export class PluginView {
   }
 
   /**
-   * @param {string} framesPath Path of the shared memory.
+   * @param {string} framesName What the host calls the shared memory.
    * @param {Function} send Sends an event to the plugin.
    */
-  start(framesPath, send) {
-    this.#frames = framesPath;
+  start(framesName, send) {
+    this.#frames = openSharedFrames(framesName);
     this.#send = send;
+    this.#darkMode.addEventListener("change", this);
+    this.#sendTheme();
     this.#resizeObserver = new ResizeObserver(([entry]) => {
       let [{ inlineSize, blockSize }] = entry.devicePixelContentBoxSize;
       if (inlineSize && blockSize) {
@@ -87,6 +123,7 @@ export class PluginView {
       "keyup",
       "input",
       "compositionend",
+      "paste",
     ]) {
       this.#textInput.addEventListener(type, this);
     }
@@ -96,6 +133,8 @@ export class PluginView {
   close() {
     this.closed = true;
     this.#resizeObserver?.disconnect();
+    this.#darkMode.removeEventListener("change", this);
+    this.#frames?.close();
   }
 
   onExit() {
@@ -112,13 +151,33 @@ export class PluginView {
     }
   }
 
+  onCopy({ text, done }) {
+    if (this.#copied.length + text.length > MAX_COPY_LEN) {
+      console.warn("Ignoring what a native plugin copied: too long");
+      this.#copied = "";
+      return;
+    }
+    this.#copied += text;
+    if (!done) {
+      return;
+    }
+    let copied = this.#copied;
+    this.#copied = "";
+    let isAllowed =
+      document.activeElement === this.#textInput &&
+      document.hasFocus() &&
+      performance.now() - this.#lastAction < COPY_TIMEOUT;
+    if (isAllowed && copied) {
+      Cc["@mozilla.org/widget/clipboardhelper;1"]
+        .getService(Ci.nsIClipboardHelper)
+        .copyString(copied);
+    }
+  }
+
   async onFrame({ slot, width, height }) {
     let bytes;
     try {
-      bytes = await IOUtils.read(this.#frames, {
-        offset: slot * SLOT_LEN,
-        maxBytes: width * height * 4,
-      });
+      bytes = await this.#frames.read(slot * SLOT_LEN, width * height * 4);
     } catch (e) {
       // The memory disappears together with the host.
       if (!this.closed) {
@@ -158,7 +217,11 @@ export class PluginView {
         // Would take the focus away again.
         event.preventDefault();
         break;
+      case "change":
+        this.#sendTheme();
+        break;
       case "pointerdown":
+        this.#lastAction = performance.now();
         this.#textInput.focus();
         this.#canvas.setPointerCapture(event.pointerId);
         this.#sendButton(event, true);
@@ -190,7 +253,15 @@ export class PluginView {
       case "compositionend":
         this.#onText(event);
         break;
+      case "paste":
+        event.preventDefault();
+        this.#onPaste(event.clipboardData.getData("text/plain"));
+        break;
     }
+  }
+
+  #sendTheme() {
+    this.#send({ type: "theme", dark: this.#darkMode.matches });
   }
 
   #position(event) {
@@ -235,8 +306,21 @@ export class PluginView {
     if (event.isComposing) {
       return;
     }
+    this.#lastAction = performance.now();
     let { key, ctrlKey, shiftKey, altKey, metaKey } = event;
     let isShortcut = ctrlKey || altKey || metaKey;
+    // The browser has nothing to copy, because the text is in the plugin.
+    let command = clipboardCommand(event);
+    if (command === "paste") {
+      return;
+    }
+    if (command) {
+      event.preventDefault();
+      if (event.type === "keydown" && !event.repeat) {
+        this.#send({ type: command });
+      }
+      return;
+    }
     let isText = key.length === 1 || ["Dead", "Process"].includes(key);
     let isFunctionKey = /^F\d+$/.test(key);
     // The rest would move the focus or scroll.
@@ -263,6 +347,19 @@ export class PluginView {
     this.#textInput.value = "";
     if (text) {
       this.#send({ type: "text", text });
+    }
+  }
+
+  #onPaste(pasted) {
+    let text = pasted.toWellFormed();
+    for (let start = 0; start < text.length;) {
+      let end = start + PASTE_CHUNK_LEN;
+      // Don't split a character that consists of two units.
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) {
+        end--;
+      }
+      this.#send({ type: "paste", text: text.slice(start, end) });
+      start = end;
     }
   }
 }

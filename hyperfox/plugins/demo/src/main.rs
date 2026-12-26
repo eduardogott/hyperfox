@@ -4,6 +4,8 @@
 
 //! Draws its interface into a tab of the browser, without any window system.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::io;
 use std::sync::mpsc;
 
@@ -207,8 +209,14 @@ impl Demo {
                     self.session.open_in_browser(&self.url)?;
                 }
             }
-            ViewEvent::Text { text } => {
-                self.input.push_str(&text);
+            ViewEvent::Text { text } | ViewEvent::Paste { text } => {
+                self.input.extend(text.chars().filter(|c| !c.is_control()));
+                self.dirty = true;
+            }
+            ViewEvent::Copy => self.session.copy(&self.input)?,
+            ViewEvent::Cut => {
+                self.session.copy(&self.input)?;
+                self.input.clear();
                 self.dirty = true;
             }
             ViewEvent::Key {
@@ -232,12 +240,11 @@ fn main() -> io::Result<()> {
     let session = Session::start(move |event| {
         let _ = events.send(event);
     })?;
-    session.ready()?;
     let mut demo = Demo {
         url: session.init().url.clone(),
+        // SAFETY: nothing else does this.
+        surface: unsafe { Surface::new(&session)? },
         session,
-        // SAFETY: the manifest asks for a tab, and nothing else does this.
-        surface: unsafe { Surface::from_host() },
         canvas: Canvas::default(),
         dirty: false,
         pointer: (-1, -1),
@@ -246,12 +253,12 @@ fn main() -> io::Result<()> {
         focused: false,
         input: String::new(),
     };
+    demo.session.ready()?;
     while let Ok(event) = inbox.recv() {
         // Handle everything that piled up before drawing once.
         for event in std::iter::once(event).chain(inbox.try_iter()) {
             match event {
                 HostEvent::View(event) => demo.on_view_event(event)?,
-                HostEvent::OpenUrl(_) => {}
                 HostEvent::Shutdown => return Ok(()),
             }
         }

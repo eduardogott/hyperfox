@@ -25,8 +25,6 @@ function renderTarget({ plugin, approved }) {
     state = "stopped";
   } else if (!approved) {
     state = "approve";
-  } else if (plugin.running) {
-    state = "running";
   }
   let { host } = new URL(url);
   document.l10n.setAttributes(
@@ -51,11 +49,9 @@ function renderTarget({ plugin, approved }) {
       ? "hyperfox-network-allowed"
       : "hyperfox-network-blocked"
   );
-  document.l10n.setAttributes(
-    $("open-plugin"),
-    state === "running" ? "hyperfox-show-window" : "hyperfox-open-plugin",
-    { name: plugin.name }
-  );
+  document.l10n.setAttributes($("open-plugin"), "hyperfox-open-plugin", {
+    name: plugin.name,
+  });
   $("target-url").textContent = url;
 }
 
@@ -115,9 +111,7 @@ function showView(plugin) {
 
 async function openPlugin({ plugin }) {
   $("open-plugin").disabled = true;
-  if (plugin.display === "tab") {
-    showView(plugin);
-  }
+  showView(plugin);
   try {
     await NativePlugins.open(pluginId, url, browser, view);
   } catch (e) {

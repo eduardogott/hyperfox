@@ -23,6 +23,7 @@ MOZ_SRC_FILES += [
     "AboutHyperfox.sys.mjs",
     "NativeHost.sys.mjs",
     "NativePlugins.sys.mjs",
+    "SharedFrames.sys.mjs",
 ]
 
 XPCOM_MANIFESTS += [

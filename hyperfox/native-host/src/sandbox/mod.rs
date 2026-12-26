@@ -46,6 +46,8 @@ const FORWARDED_ENV: &[&str] = &[
 ];
 
 pub struct Policy<'a> {
+    /// Names the plugin's identity on Windows.
+    #[cfg_attr(not(windows), expect(dead_code))]
     pub plugin_id: &'a str,
     pub sandbox: Sandbox,
     pub frames: &'a FrameMemory,

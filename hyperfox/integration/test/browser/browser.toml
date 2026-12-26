@@ -6,7 +6,6 @@
 support-files = [
   "head.js",
   "plugin.py",
-  "tab_plugin.py",
   "redirect.sjs",
 ]
 run-if = [

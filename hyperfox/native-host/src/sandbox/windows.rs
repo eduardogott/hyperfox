@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use hyperfox_plugin_sdk::protocol::Sandbox;
-use windows_sys::core::{HRESULT, PWSTR};
+use windows_sys::core::{s, w, HRESULT, PWSTR};
 use windows_sys::Win32::Foundation::{
     LocalFree, SetHandleInformation, ERROR_ALREADY_EXISTS, HANDLE, HANDLE_FLAG_INHERIT,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -42,6 +42,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, SE_GROUP_ENABLED};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
@@ -63,9 +64,18 @@ const READ_WRITE: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | FILE_D
 
 /// Returns how well this system can isolate plugins.
 pub fn detect() -> Sandbox {
-    match Container::new("test") {
-        Ok(_) => Sandbox::Full,
-        Err(_) => Sandbox::None,
+    if is_wine() || Container::new("test").is_err() {
+        return Sandbox::None;
+    }
+    Sandbox::Full
+}
+
+/// Wine aborts programs that ask for a container.
+fn is_wine() -> bool {
+    // SAFETY: the names are terminated, and every process has this library.
+    unsafe {
+        let ntdll = GetModuleHandleW(w!("ntdll.dll"));
+        GetProcAddress(ntdll, s!("wine_get_version")).is_some()
     }
 }
 
@@ -170,11 +180,11 @@ pub fn spawn(policy: &Policy) -> io::Result<(Process, File, File)> {
             )?;
         }
         environment.retain(|(name, _)| {
-            ["PATH", "SYSTEMROOT"]
+            ["PATH", "SYSTEMDRIVE", "SYSTEMROOT"]
                 .iter()
                 .any(|kept| name.eq_ignore_ascii_case(kept))
         });
-        for name in ["TEMP", "TMP", "USERPROFILE"] {
+        for name in ["LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"] {
             environment.push((name.into(), policy.data_dir.into()));
         }
     }

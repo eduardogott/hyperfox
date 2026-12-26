@@ -21,19 +21,21 @@ pub struct Saved {
 /// The requests the user saved. They can contain credentials, so only the
 /// user's account may read the file.
 pub struct Store {
-    path: PathBuf,
+    directory: PathBuf,
     pub requests: Vec<Saved>,
 }
 
 impl Store {
     pub fn load(directory: &Path) -> io::Result<Self> {
-        let path = directory.join(FILE_NAME);
-        let requests = match fs::read(&path) {
+        let requests = match fs::read(directory.join(FILE_NAME)) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        Ok(Self { path, requests })
+        Ok(Self {
+            directory: directory.into(),
+            requests,
+        })
     }
 
     /// Adds a request, or replaces the one with the same name.
@@ -42,20 +44,30 @@ impl Store {
             name: name.into(),
             request: request.clone(),
         };
-        match self.requests.iter_mut().find(|s| s.name == name) {
-            Some(existing) => *existing = saved,
-            None => self.requests.push(saved),
-        }
-        self.write()
+        self.change(
+            |requests| match requests.iter_mut().find(|s| s.name == name) {
+                Some(existing) => *existing = saved,
+                None => requests.push(saved),
+            },
+        )
     }
 
-    pub fn delete(&mut self, index: usize) -> io::Result<()> {
-        self.requests.remove(index);
+    pub fn delete(&mut self, name: &str) -> io::Result<()> {
+        self.change(|requests| requests.retain(|s| s.name != name))
+    }
+
+    /// Every tab runs a client of its own, which may have changed the file.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Saved>)) -> io::Result<()> {
+        let lock = fs::File::create(self.directory.join("lock"))?;
+        lock.lock()?;
+        self.requests = Self::load(&self.directory)?.requests;
+        change(&mut self.requests);
         self.write()
     }
 
     fn write(&self) -> io::Result<()> {
-        let temporary = self.path.with_extension("tmp");
+        let path = self.directory.join(FILE_NAME);
+        let temporary = path.with_extension("tmp");
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -63,7 +75,8 @@ impl Store {
         let file = options.open(&temporary)?;
         serde_json::to_writer_pretty(&file, &self.requests)?;
         file.sync_all()?;
-        fs::rename(temporary, &self.path)
+        drop(file);
+        fs::rename(temporary, path)
     }
 }
 
@@ -88,7 +101,7 @@ mod tests {
         assert_eq!(names, ["one", "two"]);
         assert_eq!(store.requests[0].request, request);
 
-        store.delete(0).unwrap();
+        store.delete("one").unwrap();
         assert_eq!(Store::load(directory.path()).unwrap().requests.len(), 1);
 
         #[cfg(unix)]
@@ -97,6 +110,18 @@ mod tests {
             let mode = fs::metadata(directory.path().join(FILE_NAME)).unwrap();
             assert_eq!(mode.permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn keeps_what_other_tabs_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut first = Store::load(directory.path()).unwrap();
+        let mut second = Store::load(directory.path()).unwrap();
+        first.save("one", &Request::default()).unwrap();
+        second.save("two", &Request::default()).unwrap();
+        assert_eq!(second.requests.len(), 2);
+        first.delete("two").unwrap();
+        assert_eq!(first.requests.len(), 1);
     }
 
     #[test]

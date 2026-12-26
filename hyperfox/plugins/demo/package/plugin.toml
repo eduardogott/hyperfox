@@ -15,9 +15,7 @@ max = 1
 [executable]
 linux-x86_64 = "hyperfox-demo-plugin"
 linux-aarch64 = "hyperfox-demo-plugin"
+windows-x86_64 = "hyperfox-demo-plugin.exe"
 
 [[handlers]]
 match = "https://example.org/*"
-
-[behavior]
-display = "tab"

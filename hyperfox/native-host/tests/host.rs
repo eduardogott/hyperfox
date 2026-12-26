@@ -4,7 +4,7 @@
 
 //! Drives the real host binary with a plugin written in Python, so the tests
 //! also cover the protocol from outside the Rust SDK.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::io::Read;
@@ -33,12 +33,12 @@ def send(message):
 init = read()
 "#;
 
-/// Echoes every address back, which makes deliveries observable.
+/// Returns the address, which makes its delivery observable.
 const ECHO: &str = r#"
 send({"type": "ready"})
 send({"type": "openInBrowser", "url": init["url"]})
 while (message := read()) and message["type"] != "shutdown":
-    send({"type": "openInBrowser", "url": message["url"]})
+    pass
 open(os.path.join(init["dataDir"], "stopped"), "w").close()
 "#;
 
@@ -49,10 +49,6 @@ struct Fixture {
 
 impl Fixture {
     fn new(script: &str, extra_manifest: &str) -> Self {
-        Self::with_env(script, extra_manifest, &[])
-    }
-
-    fn with_env(script: &str, extra_manifest: &str, env: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let plugin = root.path().join("plugins").join(ID);
         fs::create_dir_all(&plugin).unwrap();
@@ -96,9 +92,7 @@ match = "https://example.org/*"
             .arg(root.path().join("data"))
             .args(["--startup-timeout-ms", "1500"])
             .env("SECRET_TOKEN", "hunter2")
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .envs(env.iter().copied())
+            .env("DISPLAY", ":77")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -124,6 +118,21 @@ match = "https://example.org/*"
         });
     }
 
+    /// Returns the path of the shared memory.
+    fn expect_activated(&mut self, request: u64, instance: u64) -> String {
+        match self.receive() {
+            HostToBrowser::Activated {
+                request_id,
+                instance_id,
+                frames,
+            } => {
+                assert_eq!((request_id, instance_id), (request, instance));
+                frames
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
     fn expect_opened(&mut self, expected: &str) {
         match self.receive() {
             HostToBrowser::OpenInBrowser { url, .. } => assert_eq!(url, expected),
@@ -135,14 +144,6 @@ match = "https://example.org/*"
         drop(self.child.stdin.take());
         assert!(self.child.wait().unwrap().success());
         self.root
-    }
-}
-
-fn activated(request_id: u64, instance_id: u64) -> HostToBrowser {
-    HostToBrowser::Activated {
-        request_id,
-        instance_id,
-        frames: None,
     }
 }
 
@@ -171,39 +172,16 @@ fn lists_valid_and_rejected_plugins() {
 }
 
 #[test]
-fn reuses_one_instance_and_shuts_it_down() {
+fn every_tab_gets_an_instance_that_shuts_down() {
     let mut host = Fixture::new(ECHO, "");
     host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_activated(1, 1);
     host.expect_opened("https://example.org/a");
     host.activate(2, "https://example.org/b");
-    assert_eq!(host.receive(), activated(2, 1));
+    host.expect_activated(2, 2);
     host.expect_opened("https://example.org/b");
     let root = host.disconnect();
     assert!(stopped_marker(root.path()));
-}
-
-#[test]
-fn requests_made_during_startup_wait_for_ready() {
-    let mut host = Fixture::new(&format!("time.sleep(0.3){ECHO}"), "");
-    host.activate(1, "https://example.org/a");
-    host.activate(2, "https://example.org/b");
-    assert_eq!(host.receive(), activated(1, 1));
-    assert_eq!(host.receive(), activated(2, 1));
-    host.expect_opened("https://example.org/a");
-    host.expect_opened("https://example.org/b");
-    host.disconnect();
-}
-
-#[test]
-fn multiple_instances_when_requested() {
-    let mut host = Fixture::new(ECHO, "[behavior]\nmultiple_instances = true");
-    host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
-    host.expect_opened("https://example.org/a");
-    host.activate(2, "https://example.org/b");
-    assert_eq!(host.receive(), activated(2, 2));
-    host.disconnect();
 }
 
 #[test]
@@ -211,7 +189,7 @@ fn plugin_crash_is_reported_and_the_host_survives() {
     let mut host = Fixture::new("send({'type': 'ready'})\nos.abort()", "");
     for request in 1..=2 {
         host.activate(request, "https://example.org/a");
-        assert_eq!(host.receive(), activated(request, request));
+        host.expect_activated(request, request);
         assert_eq!(
             host.receive(),
             HostToBrowser::PluginExited {
@@ -275,7 +253,7 @@ read()
 "#;
     let mut host = Fixture::new(script, "");
     host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_activated(1, 1);
     host.expect_opened("https://example.org/ok");
     host.disconnect();
 }
@@ -291,7 +269,7 @@ read()
 "#;
     let mut host = Fixture::new(script, "");
     host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_activated(1, 1);
     host.expect_opened("https://example.org/no-yes");
     host.disconnect();
 }
@@ -300,7 +278,7 @@ read()
 fn unresponsive_plugin_is_killed_at_shutdown() {
     let mut host = Fixture::new("send({'type': 'ready'})\ntime.sleep(60)", "");
     host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_activated(1, 1);
     let start = Instant::now();
     host.disconnect();
     assert!(start.elapsed() < Duration::from_secs(10));
@@ -310,11 +288,11 @@ fn unresponsive_plugin_is_killed_at_shutdown() {
 fn instance_that_ignores_closing_is_killed() {
     let mut host = Fixture::new("send({'type': 'ready'})\ntime.sleep(60)", "");
     host.activate(1, "https://example.org/a");
-    assert_eq!(host.receive(), activated(1, 1));
+    host.expect_activated(1, 1);
     host.send(BrowserToHost::CloseInstance { instance_id: 1 });
     // A new request doesn't go to the instance that is about to exit.
     host.activate(2, "https://example.org/b");
-    assert_eq!(host.receive(), activated(2, 2));
+    host.expect_activated(2, 2);
     assert_eq!(
         host.receive(),
         HostToBrowser::PluginExited {
@@ -327,9 +305,8 @@ fn instance_that_ignores_closing_is_killed() {
     host.disconnect();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn tab_plugin_exchanges_frames_and_events() {
+fn plugin_exchanges_frames_and_events() {
     use hyperfox_plugin_sdk::protocol::{Frame, ViewEvent, FRAME_SLOT_LEN};
     use std::os::unix::fs::FileExt;
 
@@ -346,21 +323,12 @@ try:
 except PermissionError:
     pass
 assert "DISPLAY" not in os.environ
+assert init["frames"] == 3
 read()
 "#;
-    // Without a window, the display server can't weaken the sandbox.
-    let mut host = Fixture::with_env(
-        script,
-        "[behavior]\ndisplay = \"tab\"",
-        &[("DISPLAY", ":77")],
-    );
+    let mut host = Fixture::new(script, "");
     host.activate(1, "https://example.org/a");
-    let HostToBrowser::Activated {
-        frames: Some(path), ..
-    } = host.receive()
-    else {
-        panic!("no shared memory");
-    };
+    let path = host.expect_activated(1, 1);
     host.send(BrowserToHost::View {
         instance_id: 1,
         event: ViewEvent::Resize {
@@ -404,7 +372,6 @@ fn malformed_browser_message_ends_the_session() {
     host.child.wait().unwrap();
 }
 
-#[cfg(target_os = "linux")]
 mod sandbox {
     use super::*;
     use std::net::TcpListener;
@@ -457,7 +424,7 @@ mod sandbox {
         }
 
         /// Returns what a sandboxed plugin managed to do.
-        fn attack(&self, manifest: &str, env: &[(&str, &str)], level: Sandbox) -> String {
+        fn attack(&self, manifest: &str) -> String {
             let args = serde_json::to_string(&self.args()).unwrap();
             let script = format!(
                 r#"
@@ -467,16 +434,18 @@ result = ",".join(probe({args})[0])
 send({{"type": "openInBrowser", "url": "https://example.org/" + result}})
 "#
             );
-            let mut host = Fixture::with_env(&script, manifest, env);
+            let mut host = Fixture::new(&script, manifest);
             host.send(BrowserToHost::Hello {
                 protocol_version: PROTOCOL_VERSION,
             });
             match host.receive() {
-                HostToBrowser::Hello { plugins, .. } => assert_eq!(plugins[0].sandbox, level),
+                HostToBrowser::Hello { plugins, .. } => {
+                    assert_eq!(plugins[0].sandbox, Sandbox::Full)
+                }
                 other => panic!("unexpected {other:?}"),
             }
             host.activate(1, "https://example.org/a");
-            assert_eq!(host.receive(), activated(1, 1));
+            host.expect_activated(1, 1);
             let result = match host.receive() {
                 HostToBrowser::OpenInBrowser { url, .. } => {
                     url.trim_start_matches("https://example.org/").to_owned()
@@ -507,26 +476,13 @@ send({{"type": "openInBrowser", "url": "https://example.org/" + result}})
 
     #[test]
     fn plugin_cannot_reach_anything_by_default() {
-        assert_eq!(Targets::new().attack("", &[], Sandbox::Full), "");
+        assert_eq!(Targets::new().attack(""), "");
     }
 
     #[test]
     fn network_permission_only_opens_the_network() {
         let manifest = "[permissions]\nrequired = [\"network\"]";
-        assert_eq!(
-            Targets::new().attack(manifest, &[], Sandbox::Full),
-            "tcp,udp"
-        );
-    }
-
-    #[test]
-    fn x11_is_reported_and_only_opens_unix_sockets() {
-        // The kernel limits those with a path to the display's since Landlock ABI 9.
-        let result = Targets::new().attack("", &[("DISPLAY", ":77")], Sandbox::Partial);
-        assert!(
-            ["abstract", "unix,abstract"].contains(&result.as_str()),
-            "{result}"
-        );
+        assert_eq!(Targets::new().attack(manifest), "tcp,udp");
     }
 
     #[test]
@@ -553,7 +509,7 @@ read()
 "#;
         let mut host = Fixture::new(script, "");
         host.activate(1, "https://example.org/a");
-        assert_eq!(host.receive(), activated(1, 1));
+        host.expect_activated(1, 1);
         let root = host.disconnect();
         let file = root.path().join("data").join(ID).join("file");
         assert_eq!(fs::read_to_string(file).unwrap(), "kept");

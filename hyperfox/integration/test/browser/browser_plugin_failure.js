@@ -14,15 +14,15 @@ add_task(async function test_falls_back_when_the_plugin_cannot_start() {
 add_task(async function test_browser_survives_a_plugin_crash() {
   await BrowserTestUtils.withNewTab("about:blank", async browser => {
     await navigateToPlugin(browser, PLUGIN_URL + "?crash");
-    let isRunning = () =>
-      NativePlugins.list().find(p => p.id === PLUGIN_ID).running;
     await TestUtils.waitForCondition(
-      async () =>
-        (await receivedUrls()).includes(PLUGIN_URL + "?crash") && !isRunning(),
+      () => !browser.contentDocument.getElementById("target").hidden,
       "The crash was noticed"
     );
     await navigateToPlugin(browser, PLUGIN_URL + "?after-crash");
-    await TestUtils.waitForCondition(isRunning, "The plugin was relaunched");
+    await TestUtils.waitForCondition(
+      async () => (await events()).some(e => e.type === "resize"),
+      "The plugin was relaunched"
+    );
   });
 });
 

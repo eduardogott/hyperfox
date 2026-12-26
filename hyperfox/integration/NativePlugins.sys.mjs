@@ -7,7 +7,6 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
 const lazy = XPCOMUtils.declareLazy({
   AsyncShutdown: "resource://gre/modules/AsyncShutdown.sys.mjs",
-  BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   NativeHost: "moz-src:///hyperfox/integration/NativeHost.sys.mjs",
   enabled: { pref: "hyperfox.plugins.enabled", default: false },
 });
@@ -21,9 +20,6 @@ const REQUEST_TOPIC = "http-on-modify-request";
 const DISCARDED_TOPIC = "browsing-context-discarded";
 const MAX_HOST_RESTARTS = 3;
 
-/** How well the host isolates plugins, from worst to best. */
-const SANDBOX_LEVELS = ["none", "partial", "full"];
-
 /**
  * @typedef {object} Plugin
  * @property {string} id Reverse-DNS identifier.
@@ -33,9 +29,7 @@ const SANDBOX_LEVELS = ["none", "partial", "full"];
  * @property {string[]} matches The URL patterns it asks to handle.
  * @property {string[]} permissions What the sandbox lets it use.
  * @property {MatchPatternSet} patterns `matches`, compiled.
- * @property {string} display "tab" or "window".
- * @property {string} sandbox One of SANDBOX_LEVELS.
- * @property {boolean} running Whether an instance with a window is up.
+ * @property {string} sandbox "full", or "none" if the host can't isolate it.
  */
 
 /**
@@ -71,14 +65,11 @@ export const NativePlugins = new (class {
   #tabs = new Map();
 
   /**
-   * The views of plugins shown in tabs, and their tabs, by instance id.
+   * The views of running plugins, and their tabs, by instance id.
    *
    * @type {Map<number, {view: PluginView, browser: MozBrowser}>}
    */
   #views = new Map();
-
-  /** The browserId of the tab each plugin was last opened from. */
-  #lastTab = new Map();
 
   async init() {
     // Upstream's tests navigate to example.org a lot; ours call reload().
@@ -165,26 +156,27 @@ export const NativePlugins = new (class {
    *
    * @param {string} pluginId
    * @param {string} url
-   * @param {MozBrowser} browser The tab the request comes from.
-   * @param {?PluginView} view Where to show a plugin that belongs in a tab.
+   * @param {MozBrowser} browser The tab the view is in.
+   * @param {PluginView} view Where to show it.
    */
   async open(pluginId, url, browser, view) {
     let plugin = this.#plugins.get(pluginId);
     if (!plugin || !this.#isApproved(plugin)) {
       throw new Error(`${pluginId} is not available`);
     }
-    this.#lastTab.set(pluginId, browser.browserId);
     let host = this.#host;
     let { instanceId, frames } = await host.activate(pluginId, url);
-    if (!frames) {
-      plugin.running = true;
-      this.#notifyChanged();
-    } else if (view.closed) {
+    if (view.closed) {
       host.closeInstance(instanceId);
-    } else {
-      this.#views.set(instanceId, { view, browser });
-      view.start(frames, event => host.sendViewEvent(instanceId, event));
+      return;
     }
+    try {
+      view.start(frames, event => host.sendViewEvent(instanceId, event));
+    } catch (e) {
+      host.closeInstance(instanceId);
+      throw e;
+    }
+    this.#views.set(instanceId, { view, browser });
   }
 
   /**
@@ -359,8 +351,7 @@ export const NativePlugins = new (class {
       !!approved &&
       plugin.matches.every(match => approved.matches.includes(match)) &&
       plugin.permissions.every(p => approved.permissions.includes(p)) &&
-      SANDBOX_LEVELS.indexOf(plugin.sandbox) >=
-        SANDBOX_LEVELS.indexOf(approved.sandbox)
+      (plugin.sandbox === "full" || approved.sandbox === "none")
     );
   }
 
@@ -431,7 +422,7 @@ export const NativePlugins = new (class {
     for (let info of hello.plugins) {
       try {
         let patterns = this.#compilePatterns(info.matches);
-        this.#plugins.set(info.id, { ...info, patterns, running: false });
+        this.#plugins.set(info.id, { ...info, patterns });
       } catch (e) {
         this.#rejected.push({ directory: info.id, reason: e.message });
       }
@@ -467,15 +458,13 @@ export const NativePlugins = new (class {
       case "cursor":
         this.#views.get(message.instanceId)?.view.onCursor(message.name);
         break;
+      case "copy":
+        this.#views.get(message.instanceId)?.view.onCopy(message);
+        break;
       case "pluginExited": {
         let shown = this.#views.get(message.instanceId);
         this.#views.delete(message.instanceId);
         shown?.view.onExit();
-        let plugin = this.#plugins.get(message.pluginId);
-        if (plugin) {
-          plugin.running = false;
-          this.#notifyChanged();
-        }
         if (!message.clean) {
           console.warn(
             `Native plugin ${message.pluginId} stopped unexpectedly`
@@ -491,34 +480,9 @@ export const NativePlugins = new (class {
     if (!uri.schemeIs("https") && !uri.schemeIs("http")) {
       return;
     }
-    if (this.#plugins.get(pluginId)?.display === "tab") {
-      let shown = this.#views.get(instanceId);
-      if (shown) {
-        this.openWebsite(pluginId, url, shown.browser);
-      }
-      return;
-    }
-    // Replace the page that stands in for the plugin, if it is still there.
-    let id = this.#lastTab.get(pluginId);
-    for (let window of lazy.BrowserWindowTracker.orderedWindows) {
-      let browser = window.gBrowser.browsers.find(b => b.browserId === id);
-      if (browser?.currentURI.spec.startsWith("about:hyperfox?")) {
-        window.gBrowser.selectedTab = window.gBrowser.getTabForBrowser(browser);
-        window.focus();
-        this.openWebsite(pluginId, url, browser);
-        return;
-      }
-    }
-    let window = lazy.BrowserWindowTracker.getTopWindow({ private: false });
-    if (window) {
-      let { linkedBrowser } = window.gBrowser.addTab("about:blank", {
-        inBackground: false,
-        triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal(
-          {}
-        ),
-      });
-      window.focus();
-      this.openWebsite(pluginId, url, linkedBrowser);
+    let shown = this.#views.get(instanceId);
+    if (shown) {
+      this.openWebsite(pluginId, url, shown.browser);
     }
   }
 

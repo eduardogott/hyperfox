@@ -29,8 +29,12 @@ add_task(async function test_asks_before_first_use() {
 
     browser.contentDocument.getElementById("open-plugin").click();
     await TestUtils.waitForCondition(
-      () => heading(browser) === "hyperfox-running-heading",
-      "The page reports the running plugin"
+      async () => (await receivedUrls()).length,
+      "The plugin starts"
+    );
+    ok(
+      !browser.contentDocument.getElementById("view").hidden,
+      "It is shown in the tab"
     );
     Assert.deepEqual(await receivedUrls(), [PLUGIN_URL], "It got the address");
   });
@@ -63,6 +67,7 @@ add_task(async function test_asks_again_when_more_is_at_stake() {
   ok(!(await isApproved({ permissions: [] })), "More permissions");
   if (approval.sandbox !== "full") {
     ok(!(await isApproved({ sandbox: "full" })), "Less isolation");
+    ok(!(await isApproved({ sandbox: "partial" })), "From an old version");
   }
 });
 
@@ -72,7 +77,7 @@ add_task(async function test_activates_directly_once_approved() {
     await navigateToPlugin(browser, url);
     await TestUtils.waitForCondition(
       async () => (await receivedUrls()).includes(url),
-      "The running plugin got the new address"
+      "The plugin got the address"
     );
   });
 });
@@ -177,7 +182,7 @@ add_task(async function test_scripted_navigation_does_not_start_the_plugin() {
     });
     await loaded;
     ok(!(await receivedUrls()).includes(url), "Waits for the user");
-    is(heading(browser), "hyperfox-running-heading", "The page is shown");
+    is(heading(browser), "hyperfox-ready-heading", "The page is shown");
   });
 });
 
