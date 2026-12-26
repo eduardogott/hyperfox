@@ -3,7 +3,8 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # The artwork is a placeholder: the globe of upstream's unofficial branding. Only
-# what Linux needs is here.
+# what Linux and Windows need is here. The icons for Windows are copies, because
+# upstream takes them from the branding directory.
 
 DIRS += ["content", "locales"]
 
@@ -21,4 +22,15 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
         "/browser/branding/unofficial/default32.png",
         "/browser/branding/unofficial/default48.png",
         "/browser/branding/unofficial/default64.png",
+    ]
+elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "windows":
+    FINAL_TARGET_FILES[".."] += [
+        "firefox.VisualElementsManifest.xml",
+        "private_browsing.VisualElementsManifest.xml",
+    ]
+    FINAL_TARGET_FILES.VisualElements += [
+        "/browser/branding/unofficial/PrivateBrowsing_150.png",
+        "/browser/branding/unofficial/PrivateBrowsing_70.png",
+        "/browser/branding/unofficial/VisualElements_150.png",
+        "/browser/branding/unofficial/VisualElements_70.png",
     ]

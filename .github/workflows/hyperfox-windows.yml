@@ -1,0 +1,30 @@
+# Runs the tests of the native host and plugins on Windows, where Linux builds
+# can't check how plugins are isolated.
+name: Hyperfox on Windows
+
+on:
+  push:
+    paths:
+      - ".github/workflows/hyperfox-windows.yml"
+      - "hyperfox/native-host/**"
+      - "hyperfox/plugins/**"
+      - "hyperfox/sdk/**"
+      - "hyperfox/Cargo.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: hyperfox
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: hyperfox
+      - run: cargo test --locked -- --nocapture
