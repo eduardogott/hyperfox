@@ -267,14 +267,13 @@ Smallest set of changes: three upstream files with small edits, one directory ad
 
 ## 9. Measurements
 
-One machine (4 cores, Linux, virtual display), release build of the Rust code. The
-demo plugin does almost nothing, so this shows the platform's overhead and says
-nothing about replacing a real web application.
+One machine (4 cores, Linux, virtual display), release build of the Rust code,
+without the shared memory.
 
 | | Proportional memory | Private dirty memory | Binary |
 | --- | --- | --- | --- |
-| Host, idle | 0.8 MB | 0.3 MB | 1.1 MB |
-| Demo plugin, window open | 4.4 MB | 1.2 MB | 2.9 MB |
+| Host, idle | 0.8 MB | 0.3 MB | 1.3 MB |
+| HTTP client | 9.2 MB | 4.8 MB | 9.2 MB |
 
 The first real comparison: how much the memory of the whole browser, plugins included,
 grows when `https://hoppscotch.io/` opens. Packaged release build, proportional memory,
@@ -282,16 +281,19 @@ grows when `https://hoppscotch.io/` opens. Packaged release build, proportional 
 
 | | Before | After | Growth |
 | --- | --- | --- | --- |
-| Website in a tab | 483 MB | 744 MB | 260 MB |
-| HTTP client plugin | 483 MB | 571 MB | 88 MB |
+| Website in a tab | 483 MB | 742 MB | 259 MB |
+| HTTP client plugin | 489 MB | 523 MB | 34 MB |
+
+When the plugin still had a window of its own, drawn with OpenGL, it was 88 MB. Its
+process now takes 9 MB; the rest is the page and the shared memory.
 
 Read it with these limits in mind:
 
 - the plugin does much less than the website;
 - the website was Hoppscotch's official self-hosted build served locally, without its
   backend, because the test machine couldn't reach the public site;
-- the machine has no GPU. Mesa's software renderer accounts for about half of the
-  plugin's memory, and the website is also affected. Repeat it on real hardware;
+- the machine has no GPU, which affects the website and the browser itself. Repeat it on
+  real hardware, and on Windows;
 - CPU, battery and memory after long use weren't compared.
 
 ## 10. Limitations and open questions
