@@ -27,4 +27,4 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: hyperfox
-      - run: cargo test --locked -- --nocapture
+      - run: cargo test --locked -- --nocapture --include-ignored

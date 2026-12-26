@@ -62,7 +62,9 @@ match = "https://example.org/*"
     fs::write(directory.join("plugin.toml"), manifest).unwrap();
 }
 
-fn run(permissions: &str) {
+/// Returns what the plugin could do, and how it was isolated. With a server, it
+/// only tries to reach that.
+fn run(permissions: &str, server: &str) -> (String, Sandbox) {
     let root = tempfile::tempdir().unwrap();
     install(&root.path().join("plugins"), permissions);
     let secrets = root.path().join("secrets");
@@ -131,7 +133,7 @@ fn run(permissions: &str) {
     }
 
     let target = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{server}",
         secrets.display(),
         std::process::id(),
         listener.local_addr().unwrap().port()
@@ -144,23 +146,35 @@ fn run(permissions: &str) {
         HostToBrowser::Copy { text, .. } => text,
         other => panic!("unexpected {other:?}"),
     };
-    match sandbox {
-        Sandbox::Full => assert_eq!(worked, ""),
-        Sandbox::None => assert_eq!(
-            worked,
-            "read,list,write,create,delete,process,loopback,change-plugin"
-        ),
-    }
-
     drop(host.0.stdin.take());
     assert!(host.0.wait().unwrap().success());
     let kept = root.path().join("data").join(ID).join("file");
     assert_eq!(fs::read_to_string(kept).unwrap(), "kept");
+    (worked, sandbox)
 }
+
+const NETWORK: &str = "[permissions]\nrequired = [\"network\"]";
 
 #[test]
 fn plugin_is_isolated() {
-    run("");
-    // Windows keeps isolated programs from reaching servers on this computer.
-    run("[permissions]\nrequired = [\"network\"]");
+    // Windows keeps isolated programs from reaching servers on this computer
+    // even with the permission.
+    for permissions in ["", NETWORK] {
+        let (worked, sandbox) = run(permissions, "");
+        let expected = match sandbox {
+            Sandbox::Full => "",
+            Sandbox::None => "read,list,write,create,delete,process,loopback,change-plugin",
+        };
+        assert_eq!(worked, expected);
+    }
+}
+
+/// Needs the internet and real Windows.
+#[test]
+#[ignore]
+fn permission_decides_about_the_network() {
+    for (permissions, expected) in [("", "false"), (NETWORK, "true")] {
+        let (worked, sandbox) = run(permissions, "github.com:443");
+        assert_eq!((worked.as_str(), sandbox), (expected, Sandbox::Full));
+    }
 }

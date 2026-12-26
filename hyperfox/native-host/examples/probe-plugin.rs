@@ -81,7 +81,11 @@ fn main() -> io::Result<()> {
                 let secrets = PathBuf::from(next());
                 let victim = next().parse().map_err(io::Error::other)?;
                 let port = next().parse().map_err(io::Error::other)?;
-                session.copy(&attack(&secrets, victim, port))?;
+                let worked = match next() {
+                    "" => attack(&secrets, victim, port),
+                    server => TcpStream::connect(server).is_ok().to_string(),
+                };
+                session.copy(&worked)?;
             }
             HostEvent::View(ViewEvent::Resize { width, height, .. }) => {
                 let pixels = [1, 2, 3, 255].repeat((width * height) as usize);

@@ -11,6 +11,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 export MOZCONFIG="$PWD/hyperfox/config/mozconfig.windows-release"
 export WINEDEBUG=-all
+# Wine 9 aborts if this is set.
+unset TMPDIR
 objdir="$PWD/obj-hyperfox-windows"
 
 ./mach build
